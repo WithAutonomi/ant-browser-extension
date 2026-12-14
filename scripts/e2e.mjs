@@ -182,11 +182,15 @@ try {
     );
   });
   await step("legacy links still download files", async () => {
+    const legacy = await context.newPage();
+    await legacy.goto(server.url + "/download");
     const [download] = await Promise.all([
-      page.waitForEvent("download", { timeout }),
-      page.click("#legacy-link"),
+      legacy.waitForEvent("download", { timeout }),
+      legacy.click("#legacy-link"),
     ]);
     const { size } = await stat(await download.path());
+    await legacy.close();
+    await page.bringToFront();
     return [size > 0, download.suggestedFilename()];
   });
   await step("clicking an ant:// link opens the file", async () => {
@@ -224,8 +228,8 @@ function log(message) {
 
 async function serveTestPages() {
   const pages = {
+    "/download": `<a id="legacy-link" href="autonomi://${imageAddress}&name=photo">Download</a>`,
     "/embed": `<!doctype html><title>embed</title>
-      <a id="legacy-link" href="autonomi://${imageAddress}&name=photo">Download</a>
       <img id="legacy" data-ant-src="autonomi://${imageAddress}?name=photo">
       <div id="legacy-embed" data-ant-embed="autonomi://${imageAddress}"></div>
       <img id="image" src="${imageLink}" alt="Small Autonomi image">
