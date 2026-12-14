@@ -1,6 +1,6 @@
 {
   "name": "ant-browser-extension",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Chromium extension that adds native ant:// support for the Autonomi Network, with no bridge, daemon, or gateway.",
   "type": "module",
@@ -17,7 +17,9 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
     "test": "vitest run",
     "check": "npm run typecheck && npm test && npm run build",
-    "e2e": "npm run build && node ./scripts/e2e.mjs"
+    "e2e": "npm run build && node ./scripts/upgrade.mjs && node ./scripts/e2e.mjs",
+    "package": "node ./scripts/package.mjs",
+    "e2e:sandbox": "npm run build && node ./scripts/sandbox.mjs"
   },
   "dependencies": {
     "@withautonomi/ant-browser-sdk": "^0.1.5"

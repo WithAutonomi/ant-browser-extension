@@ -38,6 +38,10 @@ describe("search redirect", () => {
     }
   });
 
+  it("redirects legacy address searches", () => {
+    expect(redirected(`https://example.com/?q=autonomi%3A%2F%2F${ADDRESS}`)).toBe(`${ORIGIN}/ant/${ADDRESS}`);
+  });
+
   it("carries base64 links and entries through", () => {
     const url = "https://www.google.com/search?q=ANT%3A%2F%2FwUFO-_x%2B%2F8%3D%23b.png&ie=UTF-8";
     expect(sourceOf(redirected(url))).toEqual({ link: "ant://wUFO-_x+/8=", entry: "b.png" });

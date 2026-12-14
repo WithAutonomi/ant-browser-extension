@@ -130,6 +130,7 @@ export type TabDisposition = "current" | "foreground" | "background";
 export type BackgroundOnlyRequest =
   | {
       readonly type: "open-link";
+      readonly download?: boolean;
       readonly source: AntSource;
       readonly disposition: TabDisposition;
     }

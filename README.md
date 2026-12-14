@@ -37,6 +37,20 @@ npm run build
 Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**,
 and select the `dist/` folder.
 
+## Upgrading from 0.2.2
+
+The browser connects directly to Autonomi. If you installed antd only for this
+extension, you can stop it and disable its automatic startup. The update
+preserves the inline loading setting. Reload existing tabs after updating.
+
+Legacy `autonomi://` links still download files on click. Images, video and
+audio can use `data-ant-src`, and `data-ant-embed` creates a sandboxed frame.
+The client detects content types and download names itself. It ignores
+legacy MIME and filename hints. Use `ant://` and standard HTML attributes
+for new pages.
+
+See the [privacy policy](PRIVACY.md) and [store release guide](store/README.md).
+
 ## Example site
 
 [`examples/gallery/`](examples/gallery/index.html) is a demo page in the
@@ -398,7 +412,9 @@ npm run watch      # Rebuild on change only; reload the extension yourself
 npm run typecheck  # Pages (DOM) and the service worker (WebWorker)
 npm test           # Unit tests
 npm run check      # Typecheck, unit tests, and build
-npm run e2e        # Build, then test in a real browser against mainnet
+npm run e2e        # Build, simulate an upgrade, then test against mainnet
+npm run e2e:sandbox # Check the published example site on autonomi-sandbox.com
+npm run package    # Build a versioned store ZIP (requires zip and unzip)
 ```
 
 `npm run dev` opens a browser with the extension loaded and the link form in

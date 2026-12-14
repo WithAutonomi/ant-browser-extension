@@ -64,10 +64,12 @@ export function onSettingsChanged(listener: (settings: Settings, previous: Setti
   });
 }
 
-export function normalizeSettings(value: Partial<Settings> | undefined): Settings {
+// Versions before 0.3 stored the same preference under autoFetchInline.
+export function normalizeSettings(value: (Partial<Settings> & { autoFetchInline?: boolean }) | undefined): Settings {
+  const pageResources = value?.pageResources ?? value?.autoFetchInline;
   const maxBytes = Number(value?.maxPageResourceBytes);
   return {
-    pageResources: typeof value?.pageResources === "boolean" ? value.pageResources : DEFAULT_SETTINGS.pageResources,
+    pageResources: typeof pageResources === "boolean" ? pageResources : DEFAULT_SETTINGS.pageResources,
     maxPageResourceBytes: Number.isSafeInteger(maxBytes)
       ? Math.min(MAX_PAGE_RESOURCE_BYTES, Math.max(MIN_PAGE_RESOURCE_BYTES, maxBytes))
       : DEFAULT_SETTINGS.maxPageResourceBytes,

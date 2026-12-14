@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Autonomi",
   "short_name": "ant://",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Open ant:// links and load Autonomi files in web pages, directly from storage nodes. No gateway, bridge, or daemon.",
   "minimum_chrome_version": "148",
   "message_serialization": "structured_clone",

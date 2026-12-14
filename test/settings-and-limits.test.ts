@@ -9,6 +9,11 @@ import {
 } from "../src/shared/settings.js";
 
 describe("settings", () => {
+  it("keeps the previous inline loading choice until a new preference is saved", () => {
+    expect(normalizeSettings({ autoFetchInline: false }).pageResources).toBe(false);
+    expect(normalizeSettings({ autoFetchInline: false, pageResources: true }).pageResources).toBe(true);
+  });
+
   it("fills defaults and clamps the page-resource limit", () => {
     expect(normalizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
     expect(normalizeSettings({ maxPageResourceBytes: 1 }).maxPageResourceBytes).toBe(MIN_PAGE_RESOURCE_BYTES);

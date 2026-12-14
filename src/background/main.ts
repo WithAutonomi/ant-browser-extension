@@ -27,7 +27,7 @@ serveSiteRelay();
 
 serveRequests<BackgroundRequest>("background", async (request, sender) => {
   if (request.type === "open-link") {
-    await openLink(request.source, request.disposition, sender.tab);
+    await openLink(request.source, request.disposition, sender.tab, request.download);
     return null;
   }
   if (request.type === "open-pages") {
@@ -41,7 +41,13 @@ serveRequests<BackgroundRequest>("background", async (request, sender) => {
   return askHost(request);
 });
 
-chrome.runtime.onInstalled.addListener(() => void installSearchRedirect());
+chrome.runtime.onInstalled.addListener(({ reason, previousVersion }) => {
+  void installSearchRedirect();
+  if (reason === "update" && previousVersion && /^0\.[012](?:\.|$)/u.test(previousVersion)) {
+    void chrome.storage.local.set({ showDaemonNotice: true });
+    void chrome.storage.local.remove(["daemonStatus", "updateCache", "downloads", "uiLocale"]);
+  }
+});
 chrome.runtime.onStartup.addListener(() => void installSearchRedirect());
 
 // Whenever the worker starts, not only as the browser starts or the extension
@@ -101,8 +107,8 @@ async function connectAhead(): Promise<void> {
  * Open a link at its file URL, which the browser shows or downloads like any
  * other file. A manifest of several files is redirected to the viewer's list.
  */
-async function openLink(source: AntSource, disposition: TabDisposition, tab?: chrome.tabs.Tab): Promise<void> {
-  const url = chrome.runtime.getURL(streamPath(source));
+async function openLink(source: AntSource, disposition: TabDisposition, tab?: chrome.tabs.Tab, download = false): Promise<void> {
+  const url = chrome.runtime.getURL(streamPath(source, { download }));
   if (disposition === "current") {
     if (tab?.id !== undefined) await chrome.tabs.update(tab.id, { url });
     else await chrome.tabs.update({ url });

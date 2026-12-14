@@ -15,7 +15,7 @@ export const SEARCH_QUERY_PARAMETERS = ["q", "query", "p", "text", "wd", "search
 export const SEARCH_REDIRECT_PATTERN =
   `^https?://[^/?#]+/[^?#]*\\?(?:[^#]*&)?(?:${SEARCH_QUERY_PARAMETERS.join("|")})=` +
   // `ant://`, percent-encoded or not; then the link body up to the next parameter.
-  "(?:ant|ANT|Ant)(?::|%3[Aa])(?:/|%2[Ff])(?:/|%2[Ff])([^&#]+)" +
+  "(?:ant|autonomi)(?::|%3[Aa])(?:/|%2[Ff])(?:/|%2[Ff])([^&#]+)" +
   // The substitution replaces only what matched, so consume the rest of the URL.
   ".*$";
 
