@@ -413,6 +413,7 @@ npm run typecheck  # Pages (DOM) and the service worker (WebWorker)
 npm test           # Unit tests
 npm run check      # Typecheck, unit tests, and build
 npm run e2e        # Build, simulate an upgrade, then test against mainnet
+npm run e2e:sandbox # Check the published example site on autonomi-sandbox.com
 npm run package    # Build a versioned store ZIP (requires zip and unzip)
 ```
 
