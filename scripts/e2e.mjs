@@ -138,6 +138,12 @@ try {
     const decoded = await page.$eval("#image", (element) => element.decode().then(() => `${element.naturalWidth}x${element.naturalHeight}`, () => "0x0"));
     return [image.src?.startsWith("blob:") === true && decoded !== "0x0", `decoded ${decoded}`];
   });
+  await step("legacy inline images and sandboxed embeds load", async () => {
+    await page.waitForSelector("#legacy[data-ant-state=loaded]", { timeout });
+    await page.waitForSelector("#legacy-embed iframe[sandbox=''][data-ant-state=loaded]", { timeout });
+    await page.$eval("#legacy", (image) => image.decode());
+    return [true, "autonomi:// data attributes"];
+  });
   await step("page resource is replaced with its content", async () => {
     await page.waitForSelector("#resource[data-ant-state=loaded], #resource[data-ant-state=error]", { timeout });
     const embed = await page.$eval("#resource", (element) => ({
@@ -175,6 +181,14 @@ try {
       timeout,
     );
   });
+  await step("legacy links still download files", async () => {
+    const [download] = await Promise.all([
+      page.waitForEvent("download", { timeout }),
+      page.click("#legacy-link"),
+    ]);
+    const { size } = await stat(await download.path());
+    return [size > 0, download.suggestedFilename()];
+  });
   await step("clicking an ant:// link opens the file", async () => {
     await page.click("#link");
     await page.waitForURL(/\/ant\//u, { timeout: 10_000, waitUntil: "commit" }).catch(() => undefined);
@@ -211,6 +225,9 @@ function log(message) {
 async function serveTestPages() {
   const pages = {
     "/embed": `<!doctype html><title>embed</title>
+      <a id="legacy-link" href="autonomi://${imageAddress}&name=photo">Download</a>
+      <img id="legacy" data-ant-src="autonomi://${imageAddress}?name=photo">
+      <div id="legacy-embed" data-ant-embed="autonomi://${imageAddress}"></div>
       <img id="image" src="${imageLink}" alt="Small Autonomi image">
       <img id="resource" src="${link}" alt="Autonomi file">
       <video id="video" controls preload="metadata" src="${link}"></video>

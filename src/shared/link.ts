@@ -19,9 +19,13 @@ export interface AntSource {
 
 const HEX_PATTERN = /^[0-9a-f]+$/iu;
 const SITE_BODY_PATTERN = new RegExp(`^([0-9a-f]{${ADDRESS_HEX_LENGTH}})/(.*)$`, "iu");
-const ANT_SCHEME_PATTERN = /^ant:\/\//iu;
-const ENCODED_ANT_SCHEME_PATTERN = /^ant%3a(?:%2f|\/){2}/iu;
+const ANT_SCHEME_PATTERN = /^(?:ant|autonomi):\/\//iu;
+const ENCODED_ANT_SCHEME_PATTERN = /^(?:ant|autonomi)%3a(?:%2f|\/){2}/iu;
 const WHITESPACE_PATTERN = /\s/u;
+
+export function isLegacyLink(value: string): boolean {
+  return /^autonomi:\/\//iu.test(value.trim());
+}
 
 /** Whether an attribute value or typed text names an Autonomi resource. */
 export function isAntLink(value: string): boolean {
@@ -51,7 +55,7 @@ export function parseSource(input: string): AntSource | undefined {
     if (!(bare.length === ADDRESS_HEX_LENGTH && HEX_PATTERN.test(bare)) && !isInlineBase64(bare)) return undefined;
     text = ANT_LINK_PREFIX + text;
   }
-  let body = text.slice(ANT_LINK_PREFIX.length);
+  let body = text.replace(ANT_SCHEME_PATTERN, "");
   let entry: string | undefined;
   const fragmentStart = body.indexOf("#");
   if (fragmentStart >= 0) {
@@ -66,6 +70,9 @@ export function parseSource(input: string): AntSource | undefined {
     entry = body.slice(encodedFragmentStart + 1) || undefined;
     body = body.slice(0, encodedFragmentStart);
   }
+  // The daemon accepted filename hints after either separator. Keep the
+  // content address and let the browser derive a safe filename from the file.
+  if (isLegacyLink(text)) body = body.split(/[?&]/u, 1)[0]!;
   if (RETIRED_MANIFEST_BODY_PATTERN.test(body)) return undefined;
   body = withoutTrailingSlashes(body);
   if (!body || body.length > MAX_LINK_LENGTH || WHITESPACE_PATTERN.test(body)) return undefined;
@@ -93,7 +100,7 @@ const RETIRED_MANIFEST_BODY_PATTERN = /^manifest\//iu;
 /** Whether text is an `ant://manifest/...` link, so the viewer can say how to open it. */
 export function isRetiredManifestLink(input: string): boolean {
   const text = safeDecode(input.trim()) ?? input;
-  return ANT_SCHEME_PATTERN.test(text) && RETIRED_MANIFEST_BODY_PATTERN.test(text.slice(ANT_LINK_PREFIX.length));
+  return ANT_SCHEME_PATTERN.test(text) && RETIRED_MANIFEST_BODY_PATTERN.test(text.replace(ANT_SCHEME_PATTERN, ""));
 }
 
 /** Base64 in either alphabet, with or without its padding. */

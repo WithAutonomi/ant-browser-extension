@@ -1,6 +1,6 @@
 import { EMBED_READ_CONCURRENCY, MAX_READ_BYTES } from "../shared/constants.js";
 import { isTextual, resolveContentType } from "../shared/content-type.js";
-import { isAntLink, parseSource, sourceKey, type AntSource } from "../shared/link.js";
+import { isAntLink, isLegacyLink, parseSource, sourceKey, type AntSource } from "../shared/link.js";
 import { askBackground } from "../shared/messaging.js";
 import { isPlayerMessage, PLAYER_FLAGS, PLAYER_VALUES, playerPath, type PlayerOptions } from "../shared/player.js";
 import type { FileInfo, TabDisposition } from "../shared/protocol.js";
@@ -23,14 +23,17 @@ const RESOURCE_ATTRIBUTES: Readonly<Record<string, readonly string[]>> = {
 /** `<link>` relations whose target is a resource rather than a navigation. */
 const RESOURCE_LINK_RELATIONS = new Set(["icon", "shortcut", "apple-touch-icon", "stylesheet", "preload", "prefetch"]);
 
-const OBSERVED_ATTRIBUTES = ["src", "srcset", "poster", "href"];
+const OBSERVED_ATTRIBUTES = ["src", "srcset", "poster", "href", "data-ant-src", "data-ant-embed"];
 
 const SELECTOR = Object.entries(RESOURCE_ATTRIBUTES)
   .flatMap(([tag, attributes]) =>
-    attributes.map((attribute) =>
-      attribute === "srcset" ? `${tag}[srcset*="ant://" i]` : `${tag}[${attribute}^="ant:" i]`,
+    attributes.flatMap((attribute) =>
+      ["ant", "autonomi"].map((scheme) =>
+        attribute === "srcset" ? `${tag}[srcset*="${scheme}://" i]` : `${tag}[${attribute}^="${scheme}:" i]`,
+      ),
     ),
   )
+  .concat("img[data-ant-src]", "video[data-ant-src]", "audio[data-ant-src]", "[data-ant-embed]")
   .join(",");
 
 /** Marks progress on the element, so page styles and scripts can follow it. */
@@ -76,10 +79,9 @@ start();
 function start(): void {
   installLinkHandler();
   window.addEventListener("message", onPlayerMessage);
-  // Watch from the first parsed element rather than after settings load.
-  observe();
+  // Wait for the saved preference before mounting any streaming players.
   void settingsLoaded.then((loaded) => {
-    if (!loaded.pageResources) stopObserving();
+    if (loaded.pageResources) observe();
     startSiteRelay(loaded);
   });
   onSettingsChanged((next) => {
@@ -128,11 +130,45 @@ function scan(root: Element | Document): void {
 }
 
 function processElement(element: Element): void {
+  if (element.hasAttribute("data-ant-src")) processAttribute(element, "data-ant-src");
+  if (element.hasAttribute("data-ant-embed")) processAttribute(element, "data-ant-embed");
   for (const attribute of RESOURCE_ATTRIBUTES[element.tagName] ?? []) processAttribute(element, attribute);
+}
+
+// Older pages put media addresses in data attributes. Feed those into the
+// normal src observer so the same file limits and document sandbox apply.
+const legacyFrames = new WeakMap<Element, HTMLIFrameElement>();
+
+function processLegacyAttribute(element: Element, attribute: string): void {
+  const value = element.getAttribute(attribute);
+  if (attribute === "data-ant-src") {
+    if (value && isAntLink(value) && element.matches("img, video, audio") && element.getAttribute("src") !== value) {
+      element.setAttribute("src", value);
+    }
+    return;
+  }
+  const previous = legacyFrames.get(element);
+  if (!value || !isAntLink(value)) {
+    previous?.remove();
+    legacyFrames.delete(element);
+    return;
+  }
+  const frame = previous ?? document.createElement("iframe");
+  frame.setAttribute("sandbox", "");
+  frame.title = "Autonomi content";
+  frame.src = value;
+  if (!previous) {
+    legacyFrames.set(element, frame);
+    element.append(frame);
+  }
 }
 
 function processAttribute(element: Element, attribute: string): void {
   if (settings && !settings.pageResources) return;
+  if (attribute === "data-ant-src" || attribute === "data-ant-embed") {
+    processLegacyAttribute(element, attribute);
+    return;
+  }
   if (!(RESOURCE_ATTRIBUTES[element.tagName] ?? []).includes(attribute)) return;
   const value = element.getAttribute(attribute);
   if (!value) return;
@@ -384,7 +420,7 @@ function asDocumentBlob(blob: Blob): Blob {
 
 /** Fetch a file as a Blob through the extension's shared network client. */
 async function fetchWhole(source: AntSource): Promise<Blob> {
-  const current = await settingsLoaded;
+  const current = settings ?? await settingsLoaded;
   if (!current.pageResources) throw new Error("Loading ant:// resources in pages is turned off");
   // The type comes from the first bytes read below, so do not wait for it here.
   const info: FileInfo = await askBackground({ type: "open", source, detectType: false });
@@ -429,7 +465,7 @@ function installLinkHandler(): void {
     if (!source) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    void askBackground({ type: "open-link", source, disposition: dispositionFor(event, anchor) });
+    void askBackground({ type: "open-link", source, download: isLegacyLink(href), disposition: dispositionFor(event, anchor) });
   };
   window.addEventListener("click", handle, true);
   window.addEventListener("auxclick", handle, true);

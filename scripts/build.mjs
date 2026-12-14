@@ -44,7 +44,7 @@ const builds = [
  * bundle or `static` that was rebuilt. Resolves to a function that stops
  * watching.
  */
-export async function build({ watch = false, onBuild } = {}) {
+export async function build({ watch = false, release = false, onBuild } = {}) {
   await rm(dist, { recursive: true, force: true });
   await mkdir(join(dist, "wasm"), { recursive: true });
   await rm(siteDomainDist, { recursive: true, force: true });
@@ -60,7 +60,7 @@ export async function build({ watch = false, onBuild } = {}) {
   for (const license of ["LICENSE-MIT", "LICENSE-APACHE"]) await cp(join(root, license), join(dist, license));
 
   if (!watch) {
-    await Promise.all(builds.map((options) => esbuild.build(options)));
+    await Promise.all(builds.map((options) => esbuild.build(release ? { ...options, sourcemap: false } : options)));
     return () => undefined;
   }
 

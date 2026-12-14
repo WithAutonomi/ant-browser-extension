@@ -10,6 +10,15 @@ if (window !== window.top) throw new Error("Settings are not shown in a frame");
 const MEGABYTE = 1024 * 1024;
 const STATUS_POLL_MS = 1000;
 
+const notice = byId<HTMLElement>("daemon-notice");
+void chrome.storage.local.get("showDaemonNotice").then(({ showDaemonNotice }) => {
+  notice.hidden = showDaemonNotice !== true;
+});
+byId<HTMLButtonElement>("dismiss-notice").addEventListener("click", () => {
+  notice.hidden = true;
+  void chrome.storage.local.remove("showDaemonNotice");
+});
+
 const status = byId<HTMLElement>("status");
 const statusText = byId<HTMLElement>("status-text");
 const pageResources = byId<HTMLInputElement>("page-resources");

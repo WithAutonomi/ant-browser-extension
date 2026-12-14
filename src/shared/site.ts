@@ -1,6 +1,6 @@
 import { ANT_LINK_PREFIX, STREAM_PATH_PREFIX } from "./constants.js";
 import { typeFromName } from "./content-type.js";
-import { parseSiteBody, parseSource, streamPath } from "./link.js";
+import { isAntLink, parseSiteBody, parseSource, streamPath } from "./link.js";
 
 /**
  * Websites. A website is a `.ant` manifest with an index page at its root;
@@ -142,8 +142,8 @@ export function rewriteSiteStylesheet(css: string, address: string): string {
 
 function siteLinkTarget(value: string, address: string): string | undefined {
   if (value.startsWith("/") && !value.startsWith("//")) return `${STREAM_PATH_PREFIX}${address}${value}`;
-  if (!/^ant:\/\//iu.test(value)) return undefined;
-  const site = parseSiteBody(value.slice(ANT_LINK_PREFIX.length));
+  if (!isAntLink(value)) return undefined;
+  const site = parseSiteBody(value.replace(/^autonomi:/iu, "ant:").slice(ANT_LINK_PREFIX.length));
   if (site) return `${STREAM_PATH_PREFIX}${site.address}/${site.path}`;
   const source = parseSource(value);
   return source ? streamPath(source) : undefined;

@@ -19,6 +19,15 @@ const MANIFEST = "ant://wUFOVAGCpG5hbWWkZGVtb6dlbnRyaWVzkoKkcGF0aKViLnBuZ6Zzb3Vy
 const ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 
 describe("parseSource", () => {
+  it("normalizes legacy links and removes daemon filename hints", () => {
+    const link = `Autonomi://${ADDRESS}`;
+    expect(isAntLink(link)).toBe(true);
+    for (const input of [link, encodeURIComponent(link), link + "?name=photo&filetype=jpg", link + "&name=photo"]) {
+      expect(parseSource(input)).toEqual({ link: `ant://${ADDRESS}` });
+    }
+    expect(isAntLink("autonomix://example")).toBe(false);
+  });
+
   it("accepts ant:// links in any case and bare addresses", () => {
     expect(parseSource(`ant://${ADDRESS}`)).toEqual({ link: `ant://${ADDRESS}` });
     expect(parseSource(`  ANT://${ADDRESS}  `)).toEqual({ link: `ant://${ADDRESS}` });
