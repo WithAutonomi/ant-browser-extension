@@ -11,6 +11,8 @@ it fetches.
   `ant` keyword (`ant`, space, then the address). The file opens as any other
   file would: images, video, audio, PDFs, and text in the browser's own viewer
   and player; anything else as a download.
+- **File lists** — Search by name or path, then click a file to open it or its
+  download icon to save it.
 - **Websites:** an address that holds a manifest with an `index.html` at its
   top opens as the site, with its pages, stylesheets, fonts, images and media
   served from the network. A site's scripts run in a sandbox, on an address
@@ -412,12 +414,13 @@ npm run watch      # Rebuild on change only; reload the extension yourself
 npm run typecheck  # Pages (DOM) and the service worker (WebWorker)
 npm test           # Unit tests
 npm run check      # Typecheck, unit tests, and build
-npm run e2e        # Build, simulate an upgrade, then test against mainnet
+npm run test:ui    # Build and test the popup and file list in Chromium with local data
+npm run e2e        # Run UI checks, simulate an upgrade, then test against mainnet
 npm run e2e:sandbox # Check the published example site on autonomi-sandbox.com
 npm run package    # Build a versioned store ZIP (requires zip and unzip)
 ```
 
-`npm run dev` opens a browser with the extension loaded and the link form in
+`npm run dev` opens a browser with the extension loaded and the welcome page in
 the first tab; `npm run dev -- ant://<address>` opens that file instead. After each
 change to `src/` or `static/` it rebuilds, reloads the extension, reopens the
 extension's tabs (Chrome closes them on reload), and refreshes open web pages so

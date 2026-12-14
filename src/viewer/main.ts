@@ -4,16 +4,16 @@ import { isRetiredManifestLink, parseSiteBody, parseViewerHash, streamPath, type
 import { sitePath } from "../shared/site.js";
 import { askBackground } from "../shared/messaging.js";
 import { watchNetworkStatus } from "../pages/network-status.js";
-import type { LinkDescription } from "../shared/protocol.js";
+import type { LinkDescription, ManifestEntryInfo } from "../shared/protocol.js";
 
 /**
  * The viewer is only for what is not a single file: the extension's welcome
  * page, the list of a manifest's files, and an explanation of a link that
  * cannot be opened. A single file opens at its own URL, where the browser shows
- * or downloads it as it would any other file. Links are typed into the
- * browser's address bar, so the page has no field of its own for them.
+ * or downloads it as it would any other file.
  */
 const STATUS_POLL_MS = 2000;
+const FILE_BATCH_SIZE = 100;
 
 const elements = {
   error: byId<HTMLElement>("error"),
@@ -22,6 +22,10 @@ const elements = {
   entries: byId<HTMLElement>("entries"),
   manifestName: byId<HTMLElement>("manifest-name"),
   entryList: byId<HTMLUListElement>("entry-list"),
+  fileRow: byId<HTMLTemplateElement>("file-row"),
+  fileFilter: byId<HTMLInputElement>("file-filter"),
+  fileCount: byId<HTMLElement>("file-count"),
+  moreFiles: byId<HTMLButtonElement>("more-files"),
   welcome: byId<HTMLElement>("welcome"),
   openSettings: byId<HTMLButtonElement>("open-settings"),
   version: byId<HTMLElement>("version"),
@@ -85,27 +89,53 @@ function showManifest(source: AntSource, description: Extract<LinkDescription, {
   elements.manifestName.textContent = description.name ?? "Files in this manifest";
   // The files of a manifest stored at an address have paths of their own under it.
   const address = parseSiteBody(`${source.link.slice(ANT_LINK_PREFIX.length)}/`)?.address;
-  elements.entryList.replaceChildren(
-    ...description.entries.map((entry) => {
-      const item = document.createElement("li");
-      const link = document.createElement("a");
-      link.href = address === undefined ? streamPath({ link: source.link, entry: entry.name }) : sitePath(address, entry.name);
-      link.textContent = entry.name;
-      item.append(link);
-      if (entry.size !== undefined) {
-        const size = document.createElement("span");
-        size.className = "meta";
-        size.textContent = formatBytes(entry.size);
-        item.append(size);
-      }
-      return item;
-    }),
-  );
-  if (description.entries.length === 0) {
-    const empty = document.createElement("li");
-    empty.textContent = "This manifest lists no files.";
-    elements.entryList.append(empty);
+  const { entryList, fileFilter, fileCount, moreFiles } = elements;
+  const { entries } = description;
+  let matches = entries;
+
+  function fileRow(entry: ManifestEntryInfo): HTMLElement {
+    const row = elements.fileRow.content.firstElementChild!.cloneNode(true) as HTMLElement;
+    const link = row.querySelector<HTMLAnchorElement>(".file-link")!;
+    const file = { link: source.link, entry: entry.name };
+    link.href = address === undefined ? streamPath(file) : sitePath(address, entry.name);
+    link.querySelector("span")!.textContent = entry.name;
+    const size = row.querySelector<HTMLElement>(".meta")!;
+    size.hidden = entry.size === undefined;
+    if (entry.size !== undefined) size.textContent = formatBytes(entry.size);
+    const download = row.querySelector<HTMLAnchorElement>(".file-download")!;
+    download.href = streamPath(file, { download: true });
+    download.title = "Download";
+    download.setAttribute("aria-label", `Download ${entry.name}`);
+    return row;
   }
+
+  // A stored manifest can have thousands of entries. Search all of them, but
+  // only create links for the rows the reader has asked to see.
+  function appendBatch(): void {
+    const start = entryList.childElementCount;
+    const rows = matches.slice(start, start + FILE_BATCH_SIZE).map(fileRow);
+    entryList.append(...rows);
+    const shown = start + rows.length;
+    moreFiles.hidden = shown === matches.length;
+    if (start > 0) rows[0]?.querySelector("a")?.focus();
+    if (entries.length === 0) fileCount.textContent = "This manifest lists no files.";
+    else if (!matches.length) fileCount.textContent = "No matching files. Try another name or path.";
+    else if (shown < matches.length) fileCount.textContent = `Showing ${shown} of ${matches.length} files`;
+    else if (matches.length < entries.length) fileCount.textContent = `${shown} of ${entries.length} files`;
+    else fileCount.textContent = `${shown} files`;
+  }
+
+  function filter(): void {
+    const query = fileFilter.value.trim().toLowerCase();
+    matches = query ? entries.filter((entry) => entry.name.toLowerCase().includes(query)) : entries;
+    entryList.replaceChildren();
+    appendBatch();
+  }
+
+  fileFilter.parentElement!.hidden = entries.length === 0;
+  fileFilter.addEventListener("input", filter);
+  moreFiles.addEventListener("click", appendBatch);
+  filter();
   elements.entries.hidden = false;
 }
 

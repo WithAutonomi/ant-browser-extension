@@ -180,6 +180,7 @@ button:active {
 }
 
 input[type="text"],
+input[type="search"],
 input[type="number"] {
   width: 100%;
   min-width: 0;
@@ -298,7 +299,6 @@ input[type="checkbox"] {
   isolation: isolate;
 }
 
-.network-status[data-state="connecting"] .status-light,
 .network-status[data-state="connected"] .status-light {
   background: var(--live);
 }
@@ -340,11 +340,12 @@ input[type="checkbox"] {
 /* Popup: a short list of settings, each a row with its control on the right. */
 
 .popup {
-  width: 340px;
+  width: 376px;
 }
 
 /* The same settings opened in a tab, from a link to them. */
 .popup.standalone {
+  max-width: 100%;
   margin: 48px auto;
 }
 
@@ -361,6 +362,30 @@ input[type="checkbox"] {
   flex-direction: column;
   gap: 12px;
   padding: 10px 12px 14px;
+}
+
+.save-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.popup input::placeholder {
+  color: #60678a;
+  letter-spacing: 0;
+}
+
+.popup [role="alert"]:empty {
+  position: absolute;
+}
+
+.popup [role="alert"],
+.setting-detail[data-state="error"] {
+  color: #b31a36;
+}
+
+.popup input[aria-invalid="true"] {
+  border-color: var(--signal);
 }
 
 .settings {
@@ -385,6 +410,7 @@ input[type="checkbox"] {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .setting-title {
@@ -470,6 +496,20 @@ input.switch:focus-visible {
 
 .setting-group summary {
   list-style: none;
+  outline-offset: -3px;
+}
+
+.setting-group summary:hover {
+  background: var(--hero-background);
+}
+
+.setting:has(input:disabled) {
+  cursor: default;
+}
+
+.number-field input:disabled {
+  color: var(--ink-soft);
+  background: var(--page);
 }
 
 .setting-group summary::-webkit-details-marker {
@@ -520,15 +560,17 @@ input.switch:focus-visible {
   height: 20px;
 }
 
-.setting-detail[data-state="error"] {
-  color: var(--signal);
-}
-
 .footnote {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
   color: var(--ink-soft);
   font-size: 0.75rem;
-  text-align: center;
-  text-wrap: balance;
+}
+
+.footnote a {
+  margin-left: auto;
 }
 
 .footnote kbd {
@@ -584,32 +626,140 @@ input.switch:focus-visible {
   color: var(--ink-soft);
 }
 
-.entries h1 {
-  padding: 18px 18px 6px;
+.file-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 22px 24px;
+}
+
+.file-toolbar > div {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.file-toolbar h1 {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.file-search {
+  position: relative;
+  width: min(100%, 300px);
+}
+
+.file-search .icon {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+}
+
+.file-search input {
+  padding-left: 38px;
+  font: inherit;
+  letter-spacing: normal;
+}
+
+.file-search input::placeholder {
+  color: var(--ink-soft);
 }
 
 .entries ul {
   margin: 0;
-  padding: 0 18px 10px;
+  padding: 0;
   list-style: none;
 }
 
 .entries li {
   display: flex;
-  justify-content: space-between;
+  align-items: center;
   gap: 16px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--card-rule);
+  padding: 0 16px 0 24px;
+  border-top: 1px solid var(--card-rule);
   overflow-wrap: anywhere;
 }
 
 .entries li:last-child {
-  border-bottom: 0;
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+}
+
+.entries li:hover,
+.entries li:focus-within {
+  background: var(--hero-background);
+}
+
+.file-link,
+.file-download {
+  display: flex;
+  align-items: center;
+}
+
+.file-link {
+  flex: 1;
+  gap: 12px;
+  padding: 16px 0;
+  text-decoration: none;
+  outline-offset: -2px;
+}
+
+.file-link:hover span {
+  text-decoration: underline;
+}
+
+.entries .icon {
+  width: 20px;
+  height: 20px;
 }
 
 .entries .meta {
+  font-size: 0.875rem;
+}
+
+.entries li .meta {
   font-family: var(--mono);
   white-space: nowrap;
+  font-size: 0.8125rem;
+}
+
+.file-download {
+  justify-content: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-button);
+}
+
+.file-download:hover {
+  background: var(--action-hover);
+}
+
+#more-files {
+  display: flex;
+  margin: 12px auto 20px;
+}
+
+@media (max-width: 550px) {
+  .file-toolbar {
+    padding: 16px;
+  }
+
+  .file-search {
+    width: 100%;
+  }
+
+  .entries li {
+    gap: 8px;
+    padding: 0 8px 0 16px;
+  }
+
+  .file-link .icon {
+    display: none;
+  }
 }
 
 /* Welcome: what the extension is, where to type, and what opens. */

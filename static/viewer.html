@@ -14,7 +14,7 @@
       <a class="wordmark" href="viewer.html" title="About this extension">
         <img src="icons/autonomi-logo.svg" alt="Autonomi" width="135" height="22" />
       </a>
-      <span id="status" class="network-status" data-state="idle">
+      <span id="status" class="network-status" data-state="idle" role="status">
         <span class="status-light" aria-hidden="true"></span>
         <span id="status-text">Idle</span>
       </span>
@@ -29,8 +29,37 @@
       </section>
 
       <section id="entries" class="entries card" hidden>
-        <h1 id="manifest-name">Files</h1>
+        <header class="file-toolbar">
+          <div>
+            <h1 id="manifest-name">Files</h1>
+            <p id="file-count" class="meta" role="status"></p>
+          </div>
+          <label class="file-search">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
+            </svg>
+            <input id="file-filter" type="search" placeholder="Find a file" aria-label="Filter by file name or path"
+              aria-controls="entry-list" autocomplete="off" spellcheck="false" />
+          </label>
+        </header>
         <ul id="entry-list"></ul>
+        <button id="more-files" class="secondary" type="button" hidden>Show more files</button>
+        <template id="file-row">
+          <li>
+            <a class="file-link">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5" />
+              </svg>
+              <span></span>
+            </a>
+            <span class="meta"></span>
+            <a class="file-download">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+              </svg>
+            </a>
+          </li>
+        </template>
       </section>
 
       <div id="welcome" class="welcome" hidden>
