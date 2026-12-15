@@ -10,9 +10,26 @@ const host = new AntHost();
 
 // Registered synchronously: the background relays its first request as soon as
 // this document has loaded.
-serveRequests<HostRequest>("offscreen", (request) => host.recover(() => handle(request)));
+const pulls = new Map<string, AbortController>();
+serveRequests<HostRequest>("offscreen", async (request) => {
+  if (request.type === "cancel-media") {
+    pulls.get(request.readId)?.abort();
+    return null;
+  }
+  const id = request.type === "read" && request.media && !request.background && request.readId;
+  if (!id) return host.recover(() => handle(request));
+  if (pulls.has(id)) throw new Error("Duplicate media pull");
+  const pull = new AbortController();
+  pulls.set(id, pull);
+  try {
+    return await host.recover(() => handle(request, pull.signal));
+  } finally {
+    pulls.delete(id);
+  }
+});
 
-async function handle(request: HostRequest): Promise<unknown> {
+async function handle(request: HostRequest, signal?: AbortSignal): Promise<unknown> {
+  signal?.throwIfAborted();
   switch (request.type) {
     case "status":
       return host.status();
@@ -34,6 +51,7 @@ async function handle(request: HostRequest): Promise<unknown> {
       return host.read(request.source, request.start, request.length, {
         background: request.background ?? false,
         media: request.media ?? false,
+        ...(signal ? { signal } : {}),
       });
   }
 }

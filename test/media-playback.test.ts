@@ -18,8 +18,21 @@ describe("media response ranges", () => {
     const stream = rangeStream(source, start, start + 4, { media: true, background: false });
     expect(new Uint8Array(await new Response(stream).arrayBuffer())).toEqual(Uint8Array.of(11, 12, 13, 14, 15));
     expect(read).toHaveBeenCalledTimes(2);
-    expect(read).toHaveBeenNthCalledWith(1, expect.objectContaining({ start, length: 5, media: true }));
-    expect(read).toHaveBeenNthCalledWith(2, expect.objectContaining({ start: start + 2, length: 3, media: true }));
+    expect(read).toHaveBeenNthCalledWith(1, expect.objectContaining({ start, length: 5, media: true }), expect.any(AbortSignal));
+    expect(read).toHaveBeenNthCalledWith(2, expect.objectContaining({ start: start + 2, length: 3, media: true }), expect.any(AbortSignal));
+  });
+
+  it("withdraws the active host pull when a media response is discarded", async () => {
+    read.mockImplementationOnce((_request, signal) => new Promise((_resolve, reject) => {
+      signal!.addEventListener("abort", () => reject(signal!.reason));
+    }));
+    const response = rangeStream(source, 0, 4, { media: true, background: false });
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    const active = read.mock.calls[0]![1]!;
+    expect(active.aborted).toBe(false);
+    await response.cancel();
+    expect(active.aborted).toBe(true);
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it.each([[true, 0], [true, 6], [false, 2]] as const)(

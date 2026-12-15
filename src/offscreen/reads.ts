@@ -9,7 +9,7 @@ export const READ_LIMIT_MS = 420_000;
 
 // SDK 0.1.5 supports exact reads only. A playback build also exposes the
 // bounded read that can stop before the next record.
-type PlaybackReader = PublicFileReader & {
+type PlaybackReader = Omit<PublicFileReader, "primePlayback" | "readMediaBlock"> & {
   readMediaBlock?(start: number, limit: number, options?: { signal: AbortSignal }): Promise<Uint8Array>;
   primePlayback?(options?: { signal: AbortSignal }): Promise<void>;
 };
@@ -29,7 +29,11 @@ export class FileReads {
     return this.#request(start, length, false, scheduler);
   }
 
-  readMediaBlock(start: number, limit: number): Promise<Uint8Array> {
+  readMediaBlock(start: number, limit: number, signal?: AbortSignal): Promise<Uint8Array> {
+    if (signal && this.#reader.primePlayback && this.#reader.readMediaBlock) {
+      // Only a capable SDK can withdraw one waiter from a shared read.
+      return this.#withDeadline((active) => this.#reader.readMediaBlock!(start, limit, { signal: active }), signal);
+    }
     return this.#request(start, limit, !!this.#reader.readMediaBlock);
   }
 
@@ -53,12 +57,12 @@ export class FileReads {
     await Promise.allSettled(reads);
   }
 
-  async #withDeadline<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  async #withDeadline<T>(run: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal): Promise<T> {
     const timeout = new AbortController();
-    const signal = AbortSignal.any([this.#lifetime.signal, timeout.signal]);
+    const signal = AbortSignal.any([this.#lifetime.signal, timeout.signal, ...(caller ? [caller] : [])]);
     signal.throwIfAborted();
     try {
-      return await waitForRead(run(signal), READ_LIMIT_MS, this.#lifetime.signal);
+      return await waitForRead(run(signal), READ_LIMIT_MS, signal);
     } catch (error) {
       timeout.abort(error);
       throw error;

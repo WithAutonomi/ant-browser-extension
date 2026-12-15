@@ -126,7 +126,10 @@ export type HostRequest =
       readonly background?: boolean;
       /** Accept a positive prefix ending at a media chunk boundary. */
       readonly media?: boolean;
-    };
+      /** Unique to one HTTP pull, even when two players read identical bytes. */
+      readonly readId?: string;
+    }
+  | { readonly type: "cancel-media"; readonly readId: string };
 
 export type TabDisposition = "current" | "foreground" | "background";
 
@@ -152,6 +155,7 @@ export interface ResponseMap {
   site: SiteResolution;
   open: FileInfo;
   read: Uint8Array;
+  "cancel-media": null;
   "open-link": null;
   "open-pages": string[];
 }

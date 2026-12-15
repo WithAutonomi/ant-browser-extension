@@ -261,7 +261,10 @@ read the file, as with the `.datamap` file itself.
   page is only for that list, the welcome page, and links that cannot be opened.
   With the playback SDK the reader starts the header and index probes,
   including a bounded check for large MP4 indexes. It shares active
-  requests and cancels work when the last waiter leaves. The extension
+  requests and cancels work when the last waiter leaves. Each foreground
+  media pull has an ID so the offscreen host can withdraw one player after
+  a seek, a cancelled response or a deadline. An interrupted message can
+  still leave work running until the host deadline. The extension
   handles HTTP ranges, deadlines and download queue priority. A video
   response can continue at the next plaintext chunk boundary. Downloads
   keep exact reads. The extension uses the standard WebRTC limits and

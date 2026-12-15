@@ -251,7 +251,7 @@ async function serve(request: Request, source: AntSource, download: boolean, pag
   // A download is a bulk transfer; it waits behind page resources and players.
   const kind = previewKind(info.contentType);
   const media = playback && (kind === "audio" || kind === "video");
-  return new Response(rangeStream(source, range.start, range.end, { background: download, media }), { status, headers });
+  return new Response(rangeStream(source, range.start, range.end, { background: download, media, signal: request.signal }), { status, headers });
 }
 
 /**
@@ -321,10 +321,11 @@ export function rangeStream(
   source: AntSource,
   start: number,
   end: number,
-  { background, media }: { background: boolean; media: boolean },
+  { background, media, signal }: { background: boolean; media: boolean; signal?: AbortSignal },
 ): ReadableStream<Uint8Array> {
   let offset = start;
   const stream = new AbortController();
+  const active = signal ? AbortSignal.any([signal, stream.signal]) : stream.signal;
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
@@ -334,11 +335,14 @@ export function rangeStream(
         }
         const length = Math.min(STREAM_BLOCK_BYTES, end - offset + 1);
         const bytes = await waitForRead(
-          askHost({ type: "read", source, start: offset, length, background, media }),
+          askHost({ type: "read", source, start: offset, length, background, media }, active),
           BLOCK_TIMEOUT_MS,
-          stream.signal,
-        );
-        if (stream.signal.aborted) return;
+          active,
+        ).catch((error: unknown) => {
+          stream.abort(error);
+          throw error;
+        });
+        active.throwIfAborted();
         // A media pull can stop at a chunk boundary. Never advance past bytes
         // still owed to this response, or loop on a reader that made no progress.
         if (bytes.byteLength === 0 || bytes.byteLength > length || (!media && bytes.byteLength !== length)) {

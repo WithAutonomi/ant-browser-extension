@@ -227,13 +227,13 @@ export class AntHost {
     source: AntSource,
     start: number,
     length: number,
-    { background, media = false }: { background: boolean; media?: boolean },
+    { background, media = false, signal }: { background: boolean; media?: boolean; signal?: AbortSignal },
   ): Promise<Uint8Array> {
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length < 0 || length > MAX_READ_BYTES) {
       throw new RangeError(`Invalid read range ${start}+${length}`);
     }
     return this.#holding(source, (file) => {
-      if (media && !background) return file.reads.readMediaBlock(start, length);
+      if (media && !background) return file.reads.readMediaBlock(start, length, signal);
       const load = () => file.reads.read(start, length, background ? this.#scheduler : undefined);
       return file.siteFiles
         ? file.siteFiles.read(sourceKey(source), file.info.size, start, length, load)
