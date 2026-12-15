@@ -2,7 +2,8 @@ interface Waiter {
   readonly fileSize: number;
   readonly large: boolean;
   readonly order: number;
-  readonly start: () => void;
+  readonly task: () => Promise<unknown>;
+  readonly start: (background: boolean) => void;
 }
 
 /**
@@ -32,18 +33,42 @@ export class ReadScheduler {
     return this.#waiting.length;
   }
 
-  async run<Value>(fileSize: number, task: () => Promise<Value>): Promise<Value> {
+  /** A foreground consumer joined this download. Start it outside the bulk
+   * limit if it is still queued. An active task already has a slot. */
+  promote(task: () => Promise<unknown>): void {
+    const index = this.#waiting.findIndex((waiter) => waiter.task === task);
+    if (index < 0) return;
+    this.#waiting.splice(index, 1)[0]!.start(false);
+    this.#pump();
+  }
+
+  async run<Value>(fileSize: number, task: () => Promise<Value>, signal?: AbortSignal): Promise<Value> {
     const large = fileSize > this.#largeFileBytes;
-    await new Promise<void>((start) => {
-      this.#waiting.push({ fileSize, large, order: this.#order++, start });
+    signal?.throwIfAborted();
+    const background = await new Promise<boolean>((resolve, reject) => {
+      const start = (background: boolean) => {
+        signal?.removeEventListener("abort", cancel);
+        resolve(background);
+      };
+      const waiter = { fileSize, large, order: this.#order++, task, start };
+      const cancel = () => {
+        this.#waiting.splice(this.#waiting.indexOf(waiter), 1);
+        reject(signal?.reason);
+        this.#pump();
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      this.#waiting.push(waiter);
       this.#pump();
     });
     try {
+      signal?.throwIfAborted();
       return await task();
     } finally {
-      if (large) this.#activeLarge -= 1;
-      else this.#activeSmall -= 1;
-      this.#pump();
+      if (background) {
+        if (large) this.#activeLarge -= 1;
+        else this.#activeSmall -= 1;
+        this.#pump();
+      }
     }
   }
 
@@ -60,7 +85,7 @@ export class ReadScheduler {
       this.#waiting.splice(index, 1);
       if (waiter.large) this.#activeLarge += 1;
       else this.#activeSmall += 1;
-      waiter.start();
+      waiter.start(true);
     }
   }
 }

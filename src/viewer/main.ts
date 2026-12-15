@@ -1,3 +1,4 @@
+import { isTransientConnectionError } from "../shared/connection.js";
 import { formatBytes } from "../shared/format.js";
 import { ANT_LINK_PREFIX } from "../shared/constants.js";
 import { isRetiredManifestLink, parseSiteBody, parseViewerHash, streamPath, type AntSource } from "../shared/link.js";
@@ -28,7 +29,16 @@ const elements = {
 };
 
 elements.version.textContent = chrome.runtime.getManifest().version;
-watchNetworkStatus(byId("status"), byId("status-text"), { intervalMs: STATUS_POLL_MS, whileVisible: true });
+let retryWhenConnected: (() => void) | undefined;
+watchNetworkStatus(byId("status"), byId("status-text"), {
+  intervalMs: STATUS_POLL_MS,
+  whileVisible: true,
+  onConnected() {
+    const retry = retryWhenConnected;
+    retryWhenConnected = undefined;
+    retry?.();
+  },
+});
 
 // The settings open in the extension's own popup. A page that frames this one
 // gets no button for it.
@@ -47,7 +57,7 @@ window.addEventListener("hashchange", () => location.reload());
 
 void show(parseViewerHash(location.hash));
 
-async function show(source: AntSource | undefined): Promise<void> {
+async function show(source: AntSource | undefined, canRetry = true): Promise<void> {
   if (!source) {
     if (isRetiredManifestLink(location.hash.slice(1))) {
       showError(new Error("Links that start with ant://manifest/ are no longer opened. Remove “manifest/” from the link and open it again."));
@@ -77,6 +87,14 @@ async function show(source: AntSource | undefined): Promise<void> {
     location.replace(streamPath(source));
   } catch (error) {
     showError(error);
+    if (canRetry && isTransientConnectionError(error)) {
+      const hash = location.hash;
+      retryWhenConnected = () => {
+        if (location.hash !== hash) return;
+        elements.error.hidden = true;
+        void show(source, false);
+      };
+    }
   }
 }
 

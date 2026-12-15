@@ -10,7 +10,9 @@ const host = new AntHost();
 
 // Registered synchronously: the background relays its first request as soon as
 // this document has loaded.
-serveRequests<HostRequest>("offscreen", async (request) => {
+serveRequests<HostRequest>("offscreen", (request) => host.recover(() => handle(request)));
+
+async function handle(request: HostRequest): Promise<unknown> {
   switch (request.type) {
     case "status":
       return host.status();
@@ -30,4 +32,4 @@ serveRequests<HostRequest>("offscreen", async (request) => {
     case "read":
       return host.read(request.source, request.start, request.length, { background: request.background ?? false });
   }
-});
+}

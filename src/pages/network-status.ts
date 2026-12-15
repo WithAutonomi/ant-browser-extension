@@ -22,7 +22,7 @@ const LABELS: Record<HostStatus["state"], (status: HostStatus) => string> = {
 export function watchNetworkStatus(
   badge: HTMLElement,
   label: HTMLElement,
-  options: { readonly intervalMs: number; readonly whileVisible?: boolean },
+  options: { readonly intervalMs: number; readonly whileVisible?: boolean; readonly onConnected?: () => void },
 ): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -40,6 +40,7 @@ export function watchNetworkStatus(
   }
 
   function show(status: HostStatus): void {
+    if (status.state === "connected") options.onConnected?.();
     badge.dataset.state = status.state;
     label.textContent = LABELS[status.state](status);
     const peer = status.peerId ? `\nBootstrap peer ${status.peerId.slice(0, PEER_ID_DISPLAY_LENGTH)}…` : "";

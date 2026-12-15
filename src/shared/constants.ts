@@ -32,8 +32,10 @@ export const SNIFF_BYTES = 4 * KIBIBYTE;
 export const MEDIA_PRIME_HEAD_BYTES = MEBIBYTE;
 export const MEDIA_PRIME_TAIL_BYTES = 64 * KIBIBYTE;
 
-/** How long one block may take; longer than the core's retries of a missing record. */
-export const BLOCK_TIMEOUT_MS = 120_000;
+// A subsequent browser request can join the same in-flight SDK read.
+export const BLOCK_TIMEOUT_MS = 240_000;
+// Allow time for the response to cross both sandbox message ports.
+export const SITE_QUESTION_TIMEOUT_MS = BLOCK_TIMEOUT_MS + 5_000;
 
 export const MAX_OPEN_READERS = 12;
 export const READER_SWEEP_INTERVAL_MS = 15_000;

@@ -1,10 +1,11 @@
-import { ANT_LINK_PREFIX, BLOCK_TIMEOUT_MS } from "../shared/constants.js";
+import { ANT_LINK_PREFIX } from "../shared/constants.js";
 import { serializeError } from "../shared/messaging.js";
 import { activeSiteDomain, loadSettings, siteDomainOf, type Settings } from "../shared/settings.js";
 import { sitePath } from "../shared/site.js";
 import {
   siteAddressOf,
   siteOrigin,
+  siteReadTimeoutMs,
   siteUrl,
   SITE_READ_BYTES,
   SITE_RELAY_PORT,
@@ -13,6 +14,7 @@ import {
   type SiteRelayAnswer,
   type SiteRelayRequest,
 } from "../shared/site-domain.js";
+import { waitForRead } from "./read-timeout.js";
 import { askHost } from "./offscreen.js";
 
 /**
@@ -122,21 +124,5 @@ async function read(address: string, request: Extract<SiteRelayRequest, { type: 
     throw new Error("Not a valid read");
   }
   const reading = askHost({ type: "read", source: { link: ANT_LINK_PREFIX + address, entry }, start, length });
-  return withTimeout(reading, BLOCK_TIMEOUT_MS);
-}
-
-function withTimeout<Value>(promise: Promise<Value>, milliseconds: number): Promise<Value> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Timed out waiting for Autonomi data")), milliseconds);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
+  return waitForRead(reading, siteReadTimeoutMs(request.timeoutMs));
 }

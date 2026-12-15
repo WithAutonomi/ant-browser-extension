@@ -6,7 +6,6 @@ import {
   type Manifest,
   type ManifestEntry,
   type PrivateFileReference,
-  type PublicFileReader,
 } from "@withautonomi/ant-browser-sdk";
 import {
   ANT_LINK_PREFIX,
@@ -28,9 +27,12 @@ import {
 } from "../shared/constants.js";
 import { previewKind, resolveContentType, sniffContentType } from "../shared/content-type.js";
 import { inlineManifestBytes, parseSiteBody, rawDataMapBytes, sourceKey, type AntSource } from "../shared/link.js";
+import { isTransientConnectionError } from "../shared/connection.js";
 import { askBackground } from "../shared/messaging.js";
 import type { ConnectionState, FileInfo, HostConfig, HostStatus, LinkDescription } from "../shared/protocol.js";
 import { fileNameOf, resolveFilesPath, resolvePagePath, resolveSitePath, siteIndexOf, type SiteResolution } from "../shared/site.js";
+import { FileReads } from "./reads.js";
+import { SiteFiles } from "./site-files.js";
 import { ReadScheduler } from "./scheduler.js";
 
 /** What the client reads for a source. */
@@ -39,6 +41,7 @@ type ReadTarget = string | PrivateFileReference | ManifestEntry;
 /** A target, and the name its link gave it when the file itself has none. */
 interface NamedTarget {
   readonly target: ReadTarget;
+  readonly siteEntry?: boolean;
   readonly name?: string;
 }
 
@@ -47,7 +50,8 @@ const HTML_TYPE = "text/html";
 const NO_BYTES = new Uint8Array(0);
 
 interface OpenFile {
-  readonly reader: PublicFileReader;
+  readonly reads: FileReads;
+  readonly siteFiles?: SiteFiles;
   /** Final once the type is detected; until then the declared or name-based type. */
   info: FileInfo;
   /** Resolves to the detected info; started by the first caller that needs it. */
@@ -99,9 +103,12 @@ export class AntHost {
   #connected: AutonomiClient | undefined;
   #config: HostConfig = { bootstrapMultiaddr: "", stayConnected: false };
   #lastConnectAttempt = 0;
+  #networkRevision = 0;
+  #lifetime = new AbortController();
   #state: ConnectionState = "idle";
   #network = "mainnet";
   #message?: string;
+  #siteFiles = new SiteFiles();
   #readers = new Map<string, ReaderSlot>();
   #links = new Map<string, ReturnType<typeof parseManifestLink>>();
   /** What file links hold, read once; `undefined` for a plain file. Content never changes at an address. */
@@ -125,6 +132,23 @@ export class AntHost {
     };
   }
 
+  /** A closed SDK client invalidates all its readers. Replay read-only
+   * requests once, sharing the replacement client across concurrent callers. */
+  async recover<T>(request: () => Promise<T>): Promise<T> {
+    const revision = this.#networkRevision;
+    if (this.#connected?.closed) this.#closeClient("The network client closed");
+    for (let attempt = 0; ; attempt++) {
+      const lifetime = this.#lifetime;
+      try {
+        return await request();
+      } catch (error) {
+        if (revision !== this.#networkRevision || (error as { code?: string })?.code !== "CLIENT_CLOSED") throw error;
+        if (this.#lifetime === lifetime) this.#closeClient("The network client closed");
+        if (attempt > 0) throw error;
+      }
+    }
+  }
+
   async connect(): Promise<HostStatus> {
     await this.#client();
     return this.status();
@@ -138,7 +162,8 @@ export class AntHost {
     const changed = config.bootstrapMultiaddr !== this.#config.bootstrapMultiaddr;
     this.#config = config;
     this.#network = config.bootstrapMultiaddr ? "custom" : "mainnet";
-    if (changed && (this.#clientPromise || this.#connected)) {
+    if (changed) {
+      this.#networkRevision++;
       this.#closeClient("Network settings changed; reconnects on next use");
     }
     this.#connectAhead();
@@ -188,7 +213,7 @@ export class AntHost {
       if (page) this.#readers.get(sourceKey(source))?.pages.add(page);
       if (!file.primed) {
         file.primed = true;
-        primePlayback(file.reader);
+        void this.#holding(source, () => primePlayback(file));
       }
     }
     return info;
@@ -204,8 +229,10 @@ export class AntHost {
       throw new RangeError(`Invalid read range ${start}+${length}`);
     }
     const file = await this.#open(source);
-    const read = () => file.reader.read(start, length);
-    return this.#holding(source, () => (background ? this.#scheduler.run(file.reader.size, read) : read()));
+    const load = () => file.reads.read(start, length, background ? this.#scheduler : undefined);
+    return this.#holding(source, () => file.siteFiles
+      ? file.siteFiles.read(sourceKey(source), file.info.size, start, length, load)
+      : load());
   }
 
   /** Keep a file open while `work` uses it. */
@@ -263,8 +290,8 @@ export class AntHost {
 
   #detectType(file: OpenFile): Promise<FileInfo> {
     if (!file.typed) {
-      const typed = file.reader
-        .read(0, Math.min(SNIFF_BYTES, file.reader.size))
+      const typed = file.reads
+        .read(0, Math.min(SNIFF_BYTES, file.info.size))
         .then((head) => (file.info = withDetectedType(file.info, head)));
       typed.catch(() => {
         if (file.typed === typed) file.typed = undefined;
@@ -305,19 +332,16 @@ export class AntHost {
   }
 
   async #openFile(source: AntSource): Promise<OpenFile> {
-    const { target, name: givenName } = await this.#target(source);
+    const { signal } = this.#lifetime;
+    const { target, name: givenName, siteEntry } = await this.#target(source);
+    signal.throwIfAborted();
     const client = await this.#client();
-    let reader: PublicFileReader;
-    try {
-      reader = await client.openFile(target);
-    } catch (error) {
-      this.#noteFailure(error);
-      throw error;
-    }
+    const reader = await client.openFile(target, { signal });
     const name = givenName ?? reader.name;
     const info: FileInfo = { name, size: reader.size, contentType: resolveContentType(reader.contentType, name, NO_BYTES) };
     return {
-      reader,
+      reads: new FileReads(reader),
+      ...(siteEntry ? { siteFiles: this.#siteFiles } : {}),
       info,
       // A declared or name-based type needs no bytes.
       typed: info.contentType === UNKNOWN_TYPE ? undefined : Promise.resolve(info),
@@ -338,7 +362,7 @@ export class AntHost {
         // A file link with an entry names a file of the manifest at the address, website or not.
         const file = held.entries.get(source.entry);
         if (!file) throw new Error(`${held.site ? "The website" : "The manifest"} has no file named ${source.entry}`);
-        return { target: file };
+        return { target: file, siteEntry: held.site };
       }
       // Any other file is the file itself, and the entry the name its link gave it.
       const name = fileNameOf(source.entry);
@@ -390,7 +414,9 @@ export class AntHost {
     }
     held = this.#readStored(link);
     // A failed lookup decides nothing; the next request tries again.
-    held.catch(() => this.#held.delete(link));
+    held.catch(() => {
+      if (this.#held.get(link) === held) this.#held.delete(link);
+    });
     this.#held.set(link, held);
     if (this.#held.size > MAX_CACHED_SITES) {
       const oldest = this.#held.keys().next().value;
@@ -411,14 +437,14 @@ export class AntHost {
     const source: AntSource = { link };
     const file = await this.#open(source);
     return this.#holding(source, async (): Promise<Stored | undefined> => {
-      const { reader } = file;
-      if (reader.size === 0) return undefined;
-      const head = await reader.read(0, Math.min(SNIFF_BYTES, reader.size));
+      const { size } = file.info;
+      if (size === 0) return undefined;
+      const head = await file.reads.read(0, Math.min(SNIFF_BYTES, size));
       if (!MANIFEST_MAGIC.every((byte, index) => head[index] === byte)) {
         return sniffContentType(head) === HTML_TYPE ? { kind: "page" } : undefined;
       }
-      if (reader.size > MAX_SITE_MANIFEST_BYTES) return undefined;
-      const manifest = await decodeStoredManifest(await readWhole(reader), this.#wasmUrl);
+      if (size > MAX_SITE_MANIFEST_BYTES) return undefined;
+      const manifest = await decodeStoredManifest(await readWhole(file), this.#wasmUrl);
       if (!manifest) return undefined;
       const entries = new Map(manifest.entries.map((entry) => [entry.name, entry]));
       const names = new Set(entries.keys());
@@ -447,8 +473,7 @@ export class AntHost {
   #client(): Promise<AutonomiClient> {
     this.#lastActivity = Date.now();
     if (this.#clientPromise) return this.#clientPromise;
-    this.#lastConnectAttempt = Date.now();
-    const connecting = this.#connect();
+    const connecting = this.#connect(this.#lifetime.signal);
     this.#clientPromise = connecting;
     connecting.catch(() => {
       if (this.#clientPromise === connecting) this.#clientPromise = undefined;
@@ -456,37 +481,51 @@ export class AntHost {
     return connecting;
   }
 
-  async #connect(): Promise<AutonomiClient> {
+  async #connect(signal: AbortSignal): Promise<AutonomiClient> {
     const { bootstrapMultiaddr } = this.#config;
-    this.#network = bootstrapMultiaddr ? "custom" : "mainnet";
     this.#state = "connecting";
-    this.#message = `Connecting to ${this.#network}`;
     const onProgress = ({ message }: { message: string }) => {
-      if (this.#state === "connecting") this.#message = message;
+      if (!signal.aborted && this.#state === "connecting") this.#message = message;
     };
-    try {
-      const client = bootstrapMultiaddr
-        ? await AutonomiClient.connect(bootstrapMultiaddr, { wasm: this.#wasmUrl, onProgress })
-        : await AutonomiClient.connect({ wasm: this.#wasmUrl, onProgress });
-      this.#connected = client;
-      this.#state = "connected";
-      this.#message = `Connected to ${this.#network}`;
-      return client;
-    } catch (error) {
-      this.#state = "failed";
-      this.#message = error instanceof Error ? error.message : String(error);
-      throw error;
+    const options = { wasm: this.#wasmUrl, onProgress, signal };
+    // Share the entire retry sequence so waiting requests resume together.
+    for (let attempt = 0; ; attempt++) {
+      this.#lastConnectAttempt = Date.now();
+      this.#message = `Connecting to ${this.#network}`;
+      try {
+        const client = bootstrapMultiaddr
+          ? await AutonomiClient.connect(bootstrapMultiaddr, options)
+          : await AutonomiClient.connect(options);
+        if (signal.aborted) {
+          client.close();
+          signal.throwIfAborted();
+        }
+        this.#connected = client;
+        this.#state = "connected";
+        this.#message = `Connected to ${this.#network}`;
+        return client;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (attempt < 2 && isTransientConnectionError(error)) {
+          this.#message = "Connection failed, retrying…";
+          await backoff(1000 * 2 ** attempt, signal);
+          continue;
+        }
+        this.#state = "failed";
+        this.#message = error instanceof Error ? error.message : String(error);
+        throw error;
+      }
     }
   }
 
-  #noteFailure(error: unknown): void {
-    // A closed client cannot recover; the next request reconnects.
-    if ((error as { code?: unknown })?.code === "CLIENT_CLOSED") this.#closeClient("The network client closed");
-  }
-
   #closeClient(message: string): void {
-    for (const slot of this.#readers.values()) closeSlot(slot);
+    const reason = Object.assign(new Error(message), { code: "CLIENT_CLOSED" });
+    this.#lifetime.abort(reason);
+    this.#lifetime = new AbortController();
+    for (const slot of this.#readers.values()) closeSlot(slot, reason);
     this.#readers.clear();
+    this.#held.clear();
+    this.#siteFiles = new SiteFiles();
     this.#connected?.close();
     this.#connected = undefined;
     this.#clientPromise = undefined;
@@ -496,6 +535,7 @@ export class AntHost {
 
   #sweep(): void {
     const now = Date.now();
+    this.#siteFiles.sweep();
     void this.#releaseClosedPages();
     if (this.#config.stayConnected) {
       if (!this.#clientPromise && now - this.#lastConnectAttempt > RECONNECT_INTERVAL_MS) this.#connectAhead();
@@ -530,10 +570,10 @@ function describeManifest(manifest: Manifest): LinkDescription {
 }
 
 /** A file's bytes, read in the largest ranges the reader allows. */
-async function readWhole(reader: PublicFileReader): Promise<Uint8Array> {
-  const bytes = new Uint8Array(reader.size);
-  for (let offset = 0; offset < reader.size; offset += MAX_READ_BYTES) {
-    bytes.set(await reader.read(offset, Math.min(MAX_READ_BYTES, reader.size - offset)), offset);
+async function readWhole({ reads, info: { size } }: OpenFile): Promise<Uint8Array> {
+  const bytes = new Uint8Array(size);
+  for (let offset = 0; offset < size; offset += MAX_READ_BYTES) {
+    bytes.set(await reads.read(offset, Math.min(MAX_READ_BYTES, size - offset)), offset);
   }
   return bytes;
 }
@@ -547,9 +587,9 @@ async function decodeStoredManifest(bytes: Uint8Array, wasm: string): Promise<Ma
   }
 }
 
-function closeSlot(slot: ReaderSlot): void {
+function closeSlot(slot: ReaderSlot, reason?: unknown): void {
   clearTimeout(slot.closeTimer);
-  slot.opening.then((file) => file.reader.close(), () => undefined);
+  slot.opening.then((file) => file.reads.close(reason), () => undefined);
 }
 
 /** Keep a type the metadata or name gave; otherwise detect it from the first bytes. */
@@ -568,9 +608,24 @@ function isMedia(contentType: string): boolean {
  * then plays. Reading both now puts them in the reader's cache before the
  * player asks, as the SDK's own media sources do.
  */
-function primePlayback(reader: PublicFileReader): void {
-  const ignore = () => undefined;
-  reader.read(0, Math.min(MEDIA_PRIME_HEAD_BYTES, reader.size)).catch(ignore);
-  const tail = Math.min(MEDIA_PRIME_TAIL_BYTES, reader.size);
-  reader.read(reader.size - tail, tail).catch(ignore);
+async function primePlayback({ reads, info: { size } }: OpenFile): Promise<void> {
+  const tail = Math.min(MEDIA_PRIME_TAIL_BYTES, size);
+  await Promise.allSettled([
+    reads.read(0, Math.min(MEDIA_PRIME_HEAD_BYTES, size)),
+    reads.read(size - tail, tail),
+  ]);
+}
+
+function backoff(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, ms);
+    function cancel(): void {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", cancel, { once: true });
+  });
 }

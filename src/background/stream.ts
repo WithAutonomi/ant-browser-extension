@@ -14,6 +14,7 @@ import { addScriptsNotice, pageHasScripts, SITE_SCRIPTS_SETTINGS_ID } from "../s
 import { loadSettings } from "../shared/settings.js";
 import { parseRange } from "../shared/range.js";
 import type { FileInfo } from "../shared/protocol.js";
+import { waitForRead } from "./read-timeout.js";
 import { askHost } from "./offscreen.js";
 import { sandboxUrlOf, siteDomainUrl } from "./site-relay.js";
 
@@ -286,7 +287,7 @@ async function readWhole(source: AntSource, size: number): Promise<Uint8Array> {
   const bytes = new Uint8Array(size);
   for (let offset = 0; offset < size; offset += STREAM_BLOCK_BYTES) {
     const length = Math.min(STREAM_BLOCK_BYTES, size - offset);
-    bytes.set(await withTimeout(askHost({ type: "read", source, start: offset, length }), BLOCK_TIMEOUT_MS), offset);
+    bytes.set(await waitForRead(askHost({ type: "read", source, start: offset, length }), BLOCK_TIMEOUT_MS), offset);
   }
   return bytes;
 }
@@ -315,7 +316,7 @@ function baseType(contentType: string): string {
 
 function rangeStream(source: AntSource, start: number, end: number, background: boolean): ReadableStream<Uint8Array> {
   let offset = start;
-  let cancelled = false;
+  const stream = new AbortController();
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
@@ -324,8 +325,8 @@ function rangeStream(source: AntSource, start: number, end: number, background: 
           return;
         }
         const length = Math.min(STREAM_BLOCK_BYTES, end - offset + 1);
-        const bytes = await withTimeout(askHost({ type: "read", source, start: offset, length, background }), BLOCK_TIMEOUT_MS);
-        if (cancelled) return;
+        const bytes = await waitForRead(askHost({ type: "read", source, start: offset, length, background }), BLOCK_TIMEOUT_MS, stream.signal);
+        if (stream.signal.aborted) return;
         if (bytes.byteLength !== length) {
           throw new Error(`Read ${bytes.byteLength} bytes at ${offset}, expected ${length}`);
         }
@@ -334,28 +335,12 @@ function rangeStream(source: AntSource, start: number, end: number, background: 
         if (offset > end) controller.close();
       },
       cancel() {
-        cancelled = true;
+        stream.abort();
       },
     },
     // Pull one block at a time; the player's own buffering decides how far ahead to read.
     { highWaterMark: 1 },
   );
-}
-
-function withTimeout<Value>(promise: Promise<Value>, milliseconds: number): Promise<Value> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Timed out waiting for Autonomi data")), milliseconds);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
 }
 
 function textResponse(status: number, body: string, inSite = false): Response {

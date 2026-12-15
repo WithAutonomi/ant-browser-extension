@@ -414,6 +414,7 @@ npm test           # Unit tests
 npm run check      # Typecheck, unit tests, and build
 npm run e2e        # Build, simulate an upgrade, then test against mainnet
 npm run e2e:sandbox # Check the published example site on autonomi-sandbox.com
+node scripts/sdk-ranges.mjs # Compare concurrent and sequential reads without the extension
 npm run package    # Build a versioned store ZIP (requires zip and unzip)
 ```
 
@@ -431,6 +432,16 @@ Testing when Playwright has installed it (`npx playwright install chromium`),
 otherwise your installed Google Chrome, or the browser at `CHROME_PATH`. For
 `e2e`, set `ANT_E2E_ADDRESS` to test another public file, `ANT_E2E_IMAGE` for
 another small public image, and `HEADED=1` to watch.
+
+To investigate slow seeks, run `node scripts/sdk-ranges.mjs` on each network
+with the same browser and no other active downloads. Each run opens a fresh
+SDK client, reads the first 4 KiB, then the head and tail, then 1 MiB at the
+midpoint of the public video. Pass `parallel` or `serial` to run only one
+head and tail ordering. `CHROME_PATH` and `ANT_E2E_ADDRESS` also work here.
+The output includes timings in milliseconds and WebRTC connection counts.
+Open connections include pending dials and may share peers. Received bytes
+include discovery and speculative traffic, so an increase alone cannot
+confirm that a particular read is progressing.
 
 ```
 src/
