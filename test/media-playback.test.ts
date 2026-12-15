@@ -1,0 +1,57 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { PublicFileReader } from "@withautonomi/ant-browser-sdk";
+import { askHost } from "../src/background/offscreen.js";
+import { rangeStream } from "../src/background/stream.js";
+import { FileReads } from "../src/offscreen/reads.js";
+
+vi.hoisted(() => vi.stubGlobal("self", { location: { origin: "chrome-extension://test" } }));
+vi.mock("../src/background/offscreen.js", () => ({ askHost: vi.fn() }));
+
+const source = { link: "ant://" + "a".repeat(64) };
+const read = vi.mocked(askHost);
+beforeEach(() => read.mockReset());
+
+describe("media response ranges", () => {
+  it("continues at the actual chunk end and stops at the inclusive HTTP bound", async () => {
+    const start = 2 ** 32 + 11;
+    read.mockResolvedValueOnce(Uint8Array.of(11, 12)).mockResolvedValueOnce(Uint8Array.of(13, 14, 15));
+    const stream = rangeStream(source, start, start + 4, { media: true, background: false });
+    expect(new Uint8Array(await new Response(stream).arrayBuffer())).toEqual(Uint8Array.of(11, 12, 13, 14, 15));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenNthCalledWith(1, expect.objectContaining({ start, length: 5, media: true }));
+    expect(read).toHaveBeenNthCalledWith(2, expect.objectContaining({ start: start + 2, length: 3, media: true }));
+  });
+
+  it.each([[true, 0], [true, 6], [false, 2]] as const)(
+    "rejects invalid progress for media=%s and returned length=%i",
+    async (media, length) => {
+      read.mockResolvedValueOnce(new Uint8Array(length));
+      const stream = rangeStream(source, 50, 54, { media, background: !media });
+      await expect(new Response(stream).arrayBuffer()).rejects.toThrow(/Read .* bytes/);
+      expect(read).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("joins identical playback pulls without truncating a concurrent exact download", async () => {
+    const raw = {
+      read: vi.fn(async () => Uint8Array.of(0, 1, 2)),
+      readMediaBlock: vi.fn(async () => Uint8Array.of(0)),
+    };
+    const ranges = new FileReads(raw as unknown as PublicFileReader);
+    const first = ranges.readMediaBlock(0, 3);
+    expect(ranges.readMediaBlock(0, 3)).toBe(first);
+    const exact = ranges.read(0, 3);
+    expect(await first).toHaveLength(1);
+    expect(await exact).toHaveLength(3);
+    expect(raw.readMediaBlock).toHaveBeenCalledTimes(1);
+    expect(raw.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares the exact read with an older SDK", async () => {
+    const raw = { read: vi.fn(async () => Uint8Array.of(0, 1)) };
+    const ranges = new FileReads(raw as unknown as PublicFileReader);
+    const first = ranges.readMediaBlock(0, 2);
+    expect(ranges.read(0, 2)).toBe(first);
+    await expect(first).resolves.toHaveLength(2);
+  });
+});

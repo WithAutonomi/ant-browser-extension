@@ -108,6 +108,8 @@ export type HostRequest =
        * Callers that read the whole file pass false and detect the type themselves.
        */
       readonly detectType?: boolean;
+      /** Disable speculative media reads for attachments and header-only requests. */
+      readonly playback?: boolean;
       /**
        * The page (service-worker client ID) that streams the file. A video or
        * audio file stays open while that page is open, so the player can seek
@@ -122,6 +124,8 @@ export type HostRequest =
       readonly length: number;
       /** Queue behind reads of smaller files, as page resources and downloads do. */
       readonly background?: boolean;
+      /** Accept a positive prefix ending at a media chunk boundary. */
+      readonly media?: boolean;
     };
 
 export type TabDisposition = "current" | "foreground" | "background";

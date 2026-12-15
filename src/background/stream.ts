@@ -211,7 +211,8 @@ async function serve(request: Request, source: AntSource, download: boolean, pag
     return textResponse(405, "Method not allowed");
   }
   // A download has no page; the file stays open only while it transfers.
-  const info = await askHost({ type: "open", source, ...(page && !download ? { page } : {}) });
+  const playback = !download && request.method !== "HEAD";
+  const info = await askHost({ type: "open", source, playback, ...(page && playback ? { page } : {}) });
   const range = parseRange(request.headers.get("range"), info.size);
   if (!range) {
     return new Response(null, {
@@ -248,7 +249,9 @@ async function serve(request: Request, source: AntSource, download: boolean, pag
   const status = range.partial ? 206 : 200;
   if (request.method === "HEAD" || length === 0) return new Response(null, { status, headers });
   // A download is a bulk transfer; it waits behind page resources and players.
-  return new Response(rangeStream(source, range.start, range.end, download), { status, headers });
+  const kind = previewKind(info.contentType);
+  const media = playback && (kind === "audio" || kind === "video");
+  return new Response(rangeStream(source, range.start, range.end, { background: download, media }), { status, headers });
 }
 
 /**
@@ -314,7 +317,12 @@ function baseType(contentType: string): string {
   return contentType.split(";", 1)[0]!.trim().toLowerCase();
 }
 
-function rangeStream(source: AntSource, start: number, end: number, background: boolean): ReadableStream<Uint8Array> {
+export function rangeStream(
+  source: AntSource,
+  start: number,
+  end: number,
+  { background, media }: { background: boolean; media: boolean },
+): ReadableStream<Uint8Array> {
   let offset = start;
   const stream = new AbortController();
   return new ReadableStream<Uint8Array>(
@@ -325,13 +333,19 @@ function rangeStream(source: AntSource, start: number, end: number, background: 
           return;
         }
         const length = Math.min(STREAM_BLOCK_BYTES, end - offset + 1);
-        const bytes = await waitForRead(askHost({ type: "read", source, start: offset, length, background }), BLOCK_TIMEOUT_MS, stream.signal);
+        const bytes = await waitForRead(
+          askHost({ type: "read", source, start: offset, length, background, media }),
+          BLOCK_TIMEOUT_MS,
+          stream.signal,
+        );
         if (stream.signal.aborted) return;
-        if (bytes.byteLength !== length) {
+        // A media pull can stop at a chunk boundary. Never advance past bytes
+        // still owed to this response, or loop on a reader that made no progress.
+        if (bytes.byteLength === 0 || bytes.byteLength > length || (!media && bytes.byteLength !== length)) {
           throw new Error(`Read ${bytes.byteLength} bytes at ${offset}, expected ${length}`);
         }
         controller.enqueue(bytes);
-        offset += length;
+        offset += bytes.byteLength;
         if (offset > end) controller.close();
       },
       cancel() {

@@ -27,9 +27,13 @@ async function handle(request: HostRequest): Promise<unknown> {
     case "open":
       return host.open(request.source, {
         detectType: request.detectType ?? true,
+        playback: request.playback ?? true,
         ...(request.page ? { page: request.page } : {}),
       });
     case "read":
-      return host.read(request.source, request.start, request.length, { background: request.background ?? false });
+      return host.read(request.source, request.start, request.length, {
+        background: request.background ?? false,
+        media: request.media ?? false,
+      });
   }
 }

@@ -204,11 +204,14 @@ export class AntHost {
    * metadata do not give it (one record, which the first read needs anyway),
    * and read media ahead for a player.
    */
-  async open(source: AntSource, { detectType, page }: { detectType: boolean; page?: string }): Promise<FileInfo> {
+  async open(
+    source: AntSource,
+    { detectType, playback = true, page }: { detectType: boolean; playback?: boolean; page?: string },
+  ): Promise<FileInfo> {
     return this.#holding(source, async (file, slot) => {
       if (!detectType) return file.info;
       const info = await this.#detectType(file);
-      if (isMedia(info.contentType)) {
+      if (playback && isMedia(info.contentType)) {
         if (page) slot.pages.add(page);
         if (slot.prime === "none") {
           slot.prime = "pending";
@@ -226,12 +229,13 @@ export class AntHost {
     source: AntSource,
     start: number,
     length: number,
-    { background }: { background: boolean },
+    { background, media = false }: { background: boolean; media?: boolean },
   ): Promise<Uint8Array> {
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length < 0 || length > MAX_READ_BYTES) {
       throw new RangeError(`Invalid read range ${start}+${length}`);
     }
     return this.#holding(source, (file) => {
+      if (media && !background) return file.reads.readMediaBlock(start, length);
       const load = () => file.reads.read(start, length, background ? this.#scheduler : undefined);
       return file.siteFiles
         ? file.siteFiles.read(sourceKey(source), file.info.size, start, length, load)
@@ -598,11 +602,15 @@ function isMedia(contentType: string): boolean {
  * player asks, as the SDK's own media sources do.
  */
 async function primePlayback({ reads, info: { size } }: OpenFile): Promise<void> {
-  const tail = Math.min(MEDIA_PRIME_TAIL_BYTES, size);
-  await Promise.allSettled([
-    reads.read(0, Math.min(MEDIA_PRIME_HEAD_BYTES, size)),
-    reads.read(size - tail, tail),
-  ]);
+  if (!size) return;
+  const head = Math.min(MEDIA_PRIME_HEAD_BYTES, size);
+  const pending = [reads.readMediaBlock(0, head)];
+  if (size > head) {
+    const start = Math.max(head, size - MEDIA_PRIME_TAIL_BYTES);
+    pending.push(reads.readMediaBlock(start, size - start).then((bytes) =>
+      start + bytes.byteLength < size ? reads.readMediaBlock(size - 1, 1) : bytes));
+  }
+  await Promise.allSettled(pending);
 }
 
 function backoff(ms: number, signal: AbortSignal): Promise<void> {

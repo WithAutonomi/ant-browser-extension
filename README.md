@@ -259,8 +259,11 @@ read the file, as with the `.datamap` file itself.
   several files, in the link or stored at its address, opens a list of them
   instead; the extension's `viewer.html`
   page is only for that list, the welcome page, and links that cannot be opened.
-  Media files have their first 1 MiB and last 64 KiB read ahead as soon as they
-  open, as the SDK's own media sources do.
+  For playback the extension probes the header (up to 1 MiB) and the
+  last 64 KiB in parallel, skipping any overlap. With a compatible SDK
+  it can deliver part of a range as soon as the current plaintext chunk
+  is ready and continue at the next byte. Downloads keep exact reads.
+  The existing SDK cache limits are unchanged.
 - **Address bar.** Chromium does not let extensions register new URL schemes, so
   `ant://…` typed into the address bar becomes a search. A
   `declarativeNetRequest` rule recognises that search on common engines (Google,
@@ -417,6 +420,26 @@ npm run e2e:sandbox # Check the published example site on autonomi-sandbox.com
 node scripts/sdk-ranges.mjs # Compare concurrent and sequential reads without the extension
 npm run package    # Build a versioned store ZIP (requires zip and unzip)
 ```
+
+### Testing the local playback SDK
+
+The locked SDK (0.1.5) falls back to exact reads. To exercise
+`readMediaBlock` before the new SDK is published, build a tarball from the
+playback SDK checkout and install it locally. Run this from the extension
+checkout with `ANT_BROWSER_SDK_DIR` pointing to that SDK checkout.
+
+```bash
+bundle=$(mktemp -d)
+(cd "${ANT_BROWSER_SDK_DIR:?}" && npm ci && npm run check && npm pack --ignore-scripts --pack-destination "$bundle")
+npm ci
+npm install --no-save --package-lock=false "$bundle"/withautonomi-ant-browser-sdk-*.tgz
+npm run check
+npm run package
+```
+
+A fresh `npm ci` in the extension restores the published dependency.
+
+### Development browser
 
 `npm run dev` opens a browser with the extension loaded and the link form in
 the first tab; `npm run dev -- ant://<address>` opens that file instead. After each
