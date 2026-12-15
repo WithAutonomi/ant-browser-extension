@@ -11,6 +11,7 @@ import {
   MAX_BACKGROUND_READS,
   MAX_OPEN_READERS,
   READER_LINGER_MS,
+  READER_SWEEP_INTERVAL_MS,
   SITE_QUESTION_TIMEOUT_MS,
 } from "../src/shared/constants.js";
 
@@ -34,6 +35,21 @@ afterEach(() => {
 });
 
 describe("connection recovery", () => {
+  it("reconnects a closed keepalive client even without a new request", async () => {
+    const previous = Object.assign(client(), { closed: false });
+    const connect = vi.spyOn(AutonomiClient, "connect")
+      .mockResolvedValueOnce(previous).mockResolvedValue(client());
+    const host = new AntHost();
+    host.configure({ bootstrapMultiaddr: "", stayConnected: true });
+    await host.connect();
+    previous.closed = true;
+    await vi.advanceTimersByTimeAsync(READER_SWEEP_INTERVAL_MS);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(host.status().state).toBe("connected");
+    await vi.advanceTimersByTimeAsync(READER_SWEEP_INTERVAL_MS);
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
   it("resumes concurrent requests through one reconnect", async () => {
     const connect = vi.spyOn(AutonomiClient, "connect")
       .mockRejectedValueOnce(failure("CONNECTION_FAILED"))
@@ -243,6 +259,49 @@ describe("outstanding SDK reads", () => {
 describe("reader eviction", () => {
   // Inline DataMaps let these tests open the stub readers without loading WASM.
   const source = (id: number) => ({ link: "ant://" + id.toString(16).padStart(66, "0") });
+
+  it("skips a cancelled media pull when a legacy reader finishes opening", async () => {
+    const read = vi.fn(async () => Uint8Array.of(7));
+    const file = { name: "video.mp4", contentType: "video/mp4", size: 42, read, close: vi.fn() };
+    let finish!: (value: typeof file) => void;
+    const openFile = vi.fn(() => new Promise<typeof file>(resolve => { finish = resolve; }));
+    vi.spyOn(AutonomiClient, "connect").mockResolvedValue(Object.assign(client(), { openFile }));
+    const host = new AntHost();
+    const controller = new AbortController();
+    const pull = host.read(source(0), 0, 1, { background: false, media: true, signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(openFile).toHaveBeenCalledOnce();
+    controller.abort("seek");
+    finish(file);
+    await expect(pull).rejects.toBe("seek");
+    expect(read).not.toHaveBeenCalled();
+    await expect(host.read(source(0), 0, 1, { background: false })).resolves.toEqual(Uint8Array.of(7));
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a second player that opened during the previous page check", async () => {
+    let finish!: (value: { ok: true; value: string[] }) => void;
+    const sendMessage = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    vi.stubGlobal("chrome", { runtime: { getURL: (path: string) => path, sendMessage } });
+    const close = vi.fn();
+    const openFile = vi.fn(async () => ({
+      name: "video.mp4", contentType: "video/mp4", size: 42, primePlayback: vi.fn(), close,
+    }));
+    vi.spyOn(AutonomiClient, "connect").mockResolvedValue(Object.assign(client(), { openFile }));
+    const host = new AntHost();
+    await host.open(source(0), { detectType: true, page: "previous" });
+    await vi.advanceTimersByTimeAsync(READER_SWEEP_INTERVAL_MS);
+    expect(sendMessage).toHaveBeenCalledOnce();
+    await host.open(source(0), { detectType: true, page: "new-player" });
+    finish({ ok: true, value: [] });
+    await vi.advanceTimersByTimeAsync(READER_LINGER_MS);
+    expect(close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(READER_SWEEP_INTERVAL_MS - READER_LINGER_MS);
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    finish({ ok: true, value: [] });
+    await vi.advanceTimersByTimeAsync(READER_LINGER_MS);
+    expect(close).toHaveBeenCalledOnce();
+  });
 
   it("evicts speculative previews before the next requested file or a playing page", async () => {
     const readers = Array.from({ length: MAX_OPEN_READERS }, () => ({

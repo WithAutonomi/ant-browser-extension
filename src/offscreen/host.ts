@@ -232,7 +232,11 @@ export class AntHost {
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length < 0 || length > MAX_READ_BYTES) {
       throw new RangeError(`Invalid read range ${start}+${length}`);
     }
+    signal?.throwIfAborted();
     return this.#holding(source, (file) => {
+      // Opening can outlive an HTTP pull. In particular, an older SDK
+      // cannot withdraw a new read once it has been dispatched.
+      signal?.throwIfAborted();
       if (media && !background) return file.reads.readMediaBlock(start, length, signal);
       const load = () => file.reads.read(start, length, background ? this.#scheduler : undefined);
       return file.siteFiles
@@ -281,7 +285,12 @@ export class AntHost {
   /** Let go of files whose pages have closed or moved on. */
   async #releaseClosedPages(): Promise<void> {
     const pages = new Set<string>();
-    for (const slot of this.#readers.values()) for (const page of slot.pages) pages.add(page);
+    const checked = new Map<ReaderSlot, string[]>();
+    for (const slot of this.#readers.values()) {
+      if (!slot.pages.size) continue;
+      checked.set(slot, [...slot.pages]);
+      for (const page of slot.pages) pages.add(page);
+    }
     if (pages.size === 0) return;
     let open: Set<string>;
     try {
@@ -291,7 +300,9 @@ export class AntHost {
     }
     for (const [key, slot] of this.#readers) {
       const before = slot.pages.size;
-      for (const page of slot.pages) if (!open.has(page)) slot.pages.delete(page);
+      // Only remove pages on the original reader that were in this
+      // request. Another player may have opened while the reply was in flight.
+      for (const page of checked.get(slot) ?? []) if (!open.has(page)) slot.pages.delete(page);
       if (before > 0 && slot.pages.size === 0) this.#touch(key, slot);
     }
   }
@@ -528,7 +539,10 @@ export class AntHost {
     const now = Date.now();
     this.#siteFiles.sweep();
     void this.#releaseClosedPages();
-    if (this.#config.stayConnected) {
+    if (this.#connected?.closed) {
+      this.#closeClient("The network client closed");
+      this.#connectAhead();
+    } else if (this.#config.stayConnected) {
       if (!this.#clientPromise && now - this.#lastConnectAttempt > RECONNECT_INTERVAL_MS) this.#connectAhead();
     } else if (this.#connected && this.#readers.size === 0 && now - this.#lastActivity > CLIENT_IDLE_MS) {
       this.#closeClient("Disconnected while idle; reconnects on next use");
