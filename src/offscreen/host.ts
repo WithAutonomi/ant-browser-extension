@@ -17,8 +17,6 @@ import {
   MAX_SITE_MANIFEST_BYTES,
   MAX_OPEN_READERS,
   MAX_READ_BYTES,
-  MEDIA_PRIME_HEAD_BYTES,
-  MEDIA_PRIME_TAIL_BYTES,
   RECONNECT_INTERVAL_MS,
   READER_SWEEP_INTERVAL_MS,
   SNIFF_BYTES,
@@ -215,7 +213,7 @@ export class AntHost {
         if (page) slot.pages.add(page);
         if (slot.prime === "none") {
           slot.prime = "pending";
-          void primePlayback(file).finally(() => {
+          void file.reads.primePlayback().finally(() => {
             slot.prime = "done";
             this.#touch(sourceKey(source), slot);
           });
@@ -594,23 +592,6 @@ function withDetectedType(info: FileInfo, head: Uint8Array): FileInfo {
 function isMedia(contentType: string): boolean {
   const kind = previewKind(contentType);
   return kind === "video" || kind === "audio";
-}
-
-/**
- * A player reads the header, then seeks to the index MP4 keeps at the end,
- * then plays. Reading both now puts them in the reader's cache before the
- * player asks, as the SDK's own media sources do.
- */
-async function primePlayback({ reads, info: { size } }: OpenFile): Promise<void> {
-  if (!size) return;
-  const head = Math.min(MEDIA_PRIME_HEAD_BYTES, size);
-  const pending = [reads.readMediaBlock(0, head)];
-  if (size > head) {
-    const start = Math.max(head, size - MEDIA_PRIME_TAIL_BYTES);
-    pending.push(reads.readMediaBlock(start, size - start).then((bytes) =>
-      start + bytes.byteLength < size ? reads.readMediaBlock(size - 1, 1) : bytes));
-  }
-  await Promise.allSettled(pending);
 }
 
 function backoff(ms: number, signal: AbortSignal): Promise<void> {

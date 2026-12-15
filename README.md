@@ -259,11 +259,14 @@ read the file, as with the `.datamap` file itself.
   several files, in the link or stored at its address, opens a list of them
   instead; the extension's `viewer.html`
   page is only for that list, the welcome page, and links that cannot be opened.
-  For playback the extension probes the header (up to 1 MiB) and the
-  last 64 KiB in parallel, skipping any overlap. With a compatible SDK
-  it can deliver part of a range as soon as the current plaintext chunk
-  is ready and continue at the next byte. Downloads keep exact reads.
-  The existing SDK cache limits are unchanged.
+  With the playback SDK the reader starts the header and index probes,
+  including a bounded check for large MP4 indexes. It shares active
+  requests and cancels work when the last waiter leaves. The extension
+  handles HTTP ranges, deadlines and download queue priority. A video
+  response can continue at the next plaintext chunk boundary. Downloads
+  keep exact reads. The extension uses the standard WebRTC limits and
+  the existing SDK cache sizes. With SDK 0.1.5 it still issues exact
+  header and tail reads and shares outstanding calls locally.
 - **Address bar.** Chromium does not let extensions register new URL schemes, so
   `ant://…` typed into the address bar becomes a search. A
   `declarativeNetRequest` rule recognises that search on common engines (Google,

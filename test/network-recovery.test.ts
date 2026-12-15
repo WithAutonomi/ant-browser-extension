@@ -284,3 +284,57 @@ describe("reader eviction", () => {
     expect(host.status().openFiles).toBe(MAX_OPEN_READERS);
   });
 });
+
+describe("playback SDK lifecycle", () => {
+  it("uses the SDK metadata helper and withdraws active reads on timeout", async () => {
+    const signals: AbortSignal[] = [];
+    const reader = {
+      size: 20,
+      primePlayback: vi.fn(async () => {}),
+      readMediaBlock: vi.fn((_start, _length, { signal }) => {
+        signals.push(signal);
+        return new Promise<Uint8Array>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason));
+        });
+      }),
+      close: vi.fn(),
+    };
+    const ranges = new FileReads(reader as unknown as PublicFileReader);
+    await ranges.primePlayback();
+    expect(reader.primePlayback).toHaveBeenCalledOnce();
+    expect(reader.readMediaBlock).not.toHaveBeenCalled();
+    const first = expect(ranges.readMediaBlock(0, 1)).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(READ_LIMIT_MS);
+    await first;
+    expect(signals[0]?.aborted).toBe(true);
+    const retry = expect(ranges.readMediaBlock(0, 1)).rejects.toMatchObject({ name: "AbortError" });
+    ranges.close();
+    await retry;
+    expect(signals[1]?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("promotes a queued pull, then delegates new waiters to the SDK", async () => {
+    const scheduler = new ReadScheduler(1, 100);
+    let release!: () => void;
+    const busy = scheduler.run(1, () => new Promise<void>((done) => { release = done; }));
+    await Promise.resolve();
+    let finish!: (bytes: Uint8Array) => void;
+    const shared = new Promise<Uint8Array>((done) => { finish = done; });
+    const read = vi.fn(() => shared);
+    const ranges = new FileReads({ size: 20, primePlayback: vi.fn(), read } as unknown as PublicFileReader);
+    const queued = ranges.read(0, 1, scheduler);
+    expect(scheduler.waiting).toBe(1);
+    const promoted = ranges.read(0, 1);
+    await Promise.resolve();
+    expect(scheduler.waiting).toBe(0);
+    expect(read).toHaveBeenCalledOnce();
+    const active = ranges.read(0, 1);
+    expect(read).toHaveBeenCalledTimes(2);
+    finish(Uint8Array.of(7));
+    await Promise.all([queued, promoted, active]);
+    release();
+    await busy;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
