@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AutonomiClient, type PublicFileReader } from "@withautonomi/ant-browser-sdk";
 import { siteReadTimeoutMs } from "../src/shared/site-domain.js";
-import { waitForRead } from "../src/background/read-timeout.js";
+import { waitForRead } from "../src/shared/read-timeout.js";
 import { AntHost } from "../src/offscreen/host.js";
 import { FileReads, READ_LIMIT_MS } from "../src/offscreen/reads.js";
 import { ReadScheduler } from "../src/offscreen/scheduler.js";
-import { BLOCK_TIMEOUT_MS, SITE_QUESTION_TIMEOUT_MS } from "../src/shared/constants.js";
+import {
+  BLOCK_TIMEOUT_MS,
+  LARGE_FILE_BYTES,
+  MAX_BACKGROUND_READS,
+  MAX_OPEN_READERS,
+  READER_LINGER_MS,
+  SITE_QUESTION_TIMEOUT_MS,
+} from "../src/shared/constants.js";
 
 function failure(code: string) {
   return Object.assign(new Error(code), { code });
@@ -172,21 +179,108 @@ describe("outstanding SDK reads", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("bounds stuck SDK reads and aborts remaining work on close", async () => {
+  it("keeps all six active slots through timeouts and lets retries join the unfinished reads", async () => {
     expect(BLOCK_TIMEOUT_MS).toBeLessThan(READ_LIMIT_MS);
-    const read = vi.fn((_start, _length, { signal }) => new Promise((_, reject) => {
-      signal.addEventListener("abort", () => reject(signal.reason));
-    }));
-    const reader = { read, close: vi.fn() };
-    const ranges = new FileReads(reader as unknown as PublicFileReader);
-    const timeout = expect(ranges.read(1, 2)).rejects.toThrow("timed out");
+    const scheduler = new ReadScheduler(MAX_BACKGROUND_READS, LARGE_FILE_BYTES);
+    const finish: Array<() => void> = [];
+    // Like the SDK, aborting the wrapper cannot stop the underlying work.
+    const read = vi.fn((start: number, _length: number, { signal }: { signal?: AbortSignal } = {}) =>
+      new Promise<Uint8Array>((resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason));
+        finish.push(() => resolve(new Uint8Array([start])));
+      }));
+    const ranges = new FileReads({ size: 20, read } as unknown as PublicFileReader);
+    const batch = () => Array.from({ length: MAX_BACKGROUND_READS }, (_, i) => ranges.read(i, 1, scheduler));
+    const timeouts = batch().map((p) => expect(p).rejects.toThrow(/timed out/i));
     await vi.advanceTimersByTimeAsync(READ_LIMIT_MS);
-    await timeout;
-    const retry = ranges.read(1, 2);
-    ranges.close();
-    await expect(retry).rejects.toMatchObject({ name: "AbortError" });
-    expect(reader.close).toHaveBeenCalledOnce();
-    expect(read).toHaveBeenCalledTimes(2);
+    await Promise.all(timeouts);
+    expect(scheduler.active).toBe(MAX_BACKGROUND_READS);
+    const retries = batch();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(MAX_BACKGROUND_READS);
+    finish.forEach((done) => done());
+    expect(await Promise.all(retries)).toEqual(retries.map((_, i) => new Uint8Array([i])));
+    expect(scheduler.active).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("withdraws an expired queued range and allows a fresh attempt", async () => {
+    const scheduler = new ReadScheduler(1, 100);
+    let release!: () => void;
+    const busy = scheduler.run(1, () => new Promise<void>((resolve) => { release = resolve; }));
+    const read = vi.fn().mockResolvedValue(new Uint8Array([42]));
+    const ranges = new FileReads({ size: 20, read } as unknown as PublicFileReader);
+    const expired = expect(ranges.read(1, 1, scheduler)).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(READ_LIMIT_MS);
+    await expired;
+    expect(scheduler.waiting).toBe(0);
+    expect(read).not.toHaveBeenCalled();
+    release();
+    await busy;
+    expect(await ranges.read(1, 1, scheduler)).toEqual(new Uint8Array([42]));
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("rejects waiters on close without freeing a slot while the SDK is still draining", async () => {
+    const scheduler = new ReadScheduler(1, 100);
+    let finish!: (value: Uint8Array) => void;
+    const read = vi.fn(() => new Promise<Uint8Array>((resolve) => { finish = resolve; }));
+    const reader = { read, size: 20, close: vi.fn() };
+    const ranges = new FileReads(reader as unknown as PublicFileReader);
+    const first = ranges.read(1, 2, scheduler);
+    await vi.advanceTimersByTimeAsync(0);
+    ranges.close();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(reader.close).toHaveBeenCalledOnce();
+    expect(scheduler.active).toBe(1);
+    finish(new Uint8Array(2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scheduler.active).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("reader eviction", () => {
+  // Inline DataMaps let these tests open the stub readers without loading WASM.
+  const source = (id: number) => ({ link: "ant://" + id.toString(16).padStart(66, "0") });
+
+  it("evicts speculative previews before the next requested file or a playing page", async () => {
+    const readers = Array.from({ length: MAX_OPEN_READERS }, () => ({
+      name: "video.mp4", contentType: "video/mp4", size: 2_000_000,
+      read: vi.fn(() => new Promise<Uint8Array>(() => {})), close: vi.fn(),
+    }));
+    const next = { ...readers[0], read: vi.fn().mockResolvedValue(new Uint8Array([42])), close: vi.fn() };
+    const openFile = vi.fn();
+    readers.forEach((reader) => openFile.mockResolvedValueOnce(reader));
+    openFile.mockResolvedValueOnce(next);
+    vi.spyOn(AutonomiClient, "connect").mockResolvedValue(Object.assign(client(), { openFile }));
+    const host = new AntHost();
+    await host.open(source(0), { detectType: true, page: "playing" });
+    for (let i = 1; i < MAX_OPEN_READERS; i++) await host.open(source(i), { detectType: true });
+    await vi.advanceTimersByTimeAsync(READER_LINGER_MS);
+    expect(host.status().openFiles).toBe(MAX_OPEN_READERS);
+    expect(await host.read(source(MAX_OPEN_READERS), 0, 1, { background: false })).toEqual(new Uint8Array([42]));
+    expect(readers[0]!.close).not.toHaveBeenCalled();
+    expect(readers[1]!.close).toHaveBeenCalledOnce();
+    expect(next.close).not.toHaveBeenCalled();
+    expect(host.status().openFiles).toBe(MAX_OPEN_READERS);
+  });
+
+  it("protects overlapping opens and trims overflow once a read finishes", async () => {
+    let finish!: () => void;
+    const delayed = new Promise<Uint8Array>((resolve) => { finish = () => resolve(new Uint8Array([1])); });
+    const close = vi.fn();
+    const openFile = vi.fn(async () => ({
+      size: 100, contentType: "image/png", name: "image.png", read: () => delayed, close,
+    }));
+    vi.spyOn(AutonomiClient, "connect").mockResolvedValue(Object.assign(client(), { openFile }));
+    const host = new AntHost();
+    const reads = Array.from({ length: MAX_OPEN_READERS + 1 }, (_, i) => host.read(source(i), 0, 1, { background: false }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).not.toHaveBeenCalled();
+    finish();
+    expect(await Promise.all(reads)).toHaveLength(MAX_OPEN_READERS + 1);
+    expect(close).toHaveBeenCalledOnce();
+    expect(host.status().openFiles).toBe(MAX_OPEN_READERS);
   });
 });

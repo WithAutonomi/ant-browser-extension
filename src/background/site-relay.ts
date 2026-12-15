@@ -14,7 +14,7 @@ import {
   type SiteRelayAnswer,
   type SiteRelayRequest,
 } from "../shared/site-domain.js";
-import { waitForRead } from "./read-timeout.js";
+import { waitForRead } from "../shared/read-timeout.js";
 import { askHost } from "./offscreen.js";
 
 /**

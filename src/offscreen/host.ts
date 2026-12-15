@@ -56,13 +56,12 @@ interface OpenFile {
   info: FileInfo;
   /** Resolves to the detected info; started by the first caller that needs it. */
   typed: Promise<FileInfo> | undefined;
-  primed: boolean;
 }
 
 interface ReaderSlot {
   readonly opening: Promise<OpenFile>;
-  /** Set once the file has opened; a file still opening is never closed for being idle. */
-  ready: boolean;
+  /** Preloading delays ordinary cleanup, but yields to a real request under pressure. */
+  prime: "none" | "pending" | "done";
   lastUsed: number;
   activeReads: number;
   /** Pages playing the file; it stays open while any of them is open. */
@@ -206,17 +205,21 @@ export class AntHost {
    * and read media ahead for a player.
    */
   async open(source: AntSource, { detectType, page }: { detectType: boolean; page?: string }): Promise<FileInfo> {
-    const file = await this.#open(source);
-    if (!detectType) return file.info;
-    const info = await this.#holding(source, () => this.#detectType(file));
-    if (isMedia(info.contentType)) {
-      if (page) this.#readers.get(sourceKey(source))?.pages.add(page);
-      if (!file.primed) {
-        file.primed = true;
-        void this.#holding(source, () => primePlayback(file));
+    return this.#holding(source, async (file, slot) => {
+      if (!detectType) return file.info;
+      const info = await this.#detectType(file);
+      if (isMedia(info.contentType)) {
+        if (page) slot.pages.add(page);
+        if (slot.prime === "none") {
+          slot.prime = "pending";
+          void primePlayback(file).finally(() => {
+            slot.prime = "done";
+            this.#touch(sourceKey(source), slot);
+          });
+        }
       }
-    }
-    return info;
+      return info;
+    });
   }
 
   async read(
@@ -228,28 +231,27 @@ export class AntHost {
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length < 0 || length > MAX_READ_BYTES) {
       throw new RangeError(`Invalid read range ${start}+${length}`);
     }
-    const file = await this.#open(source);
-    const load = () => file.reads.read(start, length, background ? this.#scheduler : undefined);
-    return this.#holding(source, () => file.siteFiles
-      ? file.siteFiles.read(sourceKey(source), file.info.size, start, length, load)
-      : load());
+    return this.#holding(source, (file) => {
+      const load = () => file.reads.read(start, length, background ? this.#scheduler : undefined);
+      return file.siteFiles
+        ? file.siteFiles.read(sourceKey(source), file.info.size, start, length, load)
+        : load();
+    });
   }
 
-  /** Keep a file open while `work` uses it. */
-  async #holding<T>(source: AntSource, work: () => Promise<T>): Promise<T> {
+  /** Reserve the slot before eviction and keep it through opening and use. */
+  async #holding<T>(source: AntSource, work: (file: OpenFile, slot: ReaderSlot) => Promise<T>): Promise<T> {
+    this.#lastActivity = Date.now();
     const key = sourceKey(source);
-    const slot = this.#readers.get(key);
-    if (slot) {
-      slot.activeReads += 1;
-      clearTimeout(slot.closeTimer);
-    }
+    const slot = this.#readers.get(key) ?? this.#newSlot(key, source);
+    slot.activeReads += 1;
+    clearTimeout(slot.closeTimer);
+    this.#evictOverflow();
     try {
-      return await work();
+      return await work(await slot.opening, slot);
     } finally {
-      if (slot) {
-        slot.activeReads -= 1;
-        this.#touch(key, slot);
-      }
+      slot.activeReads -= 1;
+      this.#touch(key, slot);
       this.#lastActivity = Date.now();
     }
   }
@@ -259,10 +261,14 @@ export class AntHost {
    * page is playing it. Loading it again then opens it afresh.
    */
   #touch(key: string, slot: ReaderSlot): void {
+    if (this.#readers.get(key) !== slot) return;
     slot.lastUsed = Date.now();
     clearTimeout(slot.closeTimer);
     slot.closeTimer = undefined;
-    if (!slot.ready || slot.activeReads > 0 || slot.pages.size > 0) return;
+    if (slot.activeReads > 0 || slot.pages.size > 0) return;
+    // All slots may have been in use when this read started.
+    this.#evictOverflow();
+    if (this.#readers.get(key) !== slot || slot.prime === "pending") return;
     slot.closeTimer = setTimeout(() => {
       if (this.#readers.get(key) !== slot || slot.activeReads > 0 || slot.pages.size > 0) return;
       this.#readers.delete(key);
@@ -301,34 +307,19 @@ export class AntHost {
     return file.typed;
   }
 
-
-  #open(source: AntSource): Promise<OpenFile> {
-    this.#lastActivity = Date.now();
-    const key = sourceKey(source);
-    const existing = this.#readers.get(key);
-    if (existing) {
-      this.#touch(key, existing);
-      return existing.opening;
-    }
+  #newSlot(key: string, source: AntSource): ReaderSlot {
     const slot: ReaderSlot = {
       opening: this.#openFile(source),
-      ready: false,
+      prime: "none",
       lastUsed: Date.now(),
       activeReads: 0,
       pages: new Set(),
     };
     this.#readers.set(key, slot);
-    slot.opening.then(
-      () => {
-        slot.ready = true;
-        this.#touch(key, slot);
-      },
-      () => {
-        if (this.#readers.get(key) === slot) this.#readers.delete(key);
-      },
-    );
-    this.#evictOverflow();
-    return slot.opening;
+    slot.opening.catch(() => {
+      if (this.#readers.get(key) === slot) this.#readers.delete(key);
+    });
+    return slot;
   }
 
   async #openFile(source: AntSource): Promise<OpenFile> {
@@ -345,7 +336,6 @@ export class AntHost {
       info,
       // A declared or name-based type needs no bytes.
       typed: info.contentType === UNKNOWN_TYPE ? undefined : Promise.resolve(info),
-      primed: false,
     };
   }
 
@@ -435,8 +425,7 @@ export class AntHost {
   async #readStored(link: string): Promise<Stored | undefined> {
     if ((await this.#parseLink(link)).kind !== "file") return undefined;
     const source: AntSource = { link };
-    const file = await this.#open(source);
-    return this.#holding(source, async (): Promise<Stored | undefined> => {
+    return this.#holding(source, async (file): Promise<Stored | undefined> => {
       const { size } = file.info;
       if (size === 0) return undefined;
       const head = await file.reads.read(0, Math.min(SNIFF_BYTES, size));

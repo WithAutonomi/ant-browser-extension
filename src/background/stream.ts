@@ -14,7 +14,7 @@ import { addScriptsNotice, pageHasScripts, SITE_SCRIPTS_SETTINGS_ID } from "../s
 import { loadSettings } from "../shared/settings.js";
 import { parseRange } from "../shared/range.js";
 import type { FileInfo } from "../shared/protocol.js";
-import { waitForRead } from "./read-timeout.js";
+import { waitForRead } from "../shared/read-timeout.js";
 import { askHost } from "./offscreen.js";
 import { sandboxUrlOf, siteDomainUrl } from "./site-relay.js";
 
