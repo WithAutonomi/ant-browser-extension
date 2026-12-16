@@ -4,6 +4,7 @@ import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
+import { firefoxId, releaseVersion } from "./store/release.mjs";
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const chromiumDist = join(root, "dist");
@@ -132,13 +133,13 @@ async function copyStatic(dist, firefox) {
   await cp(staticDir, dist, { recursive: true, filter: (path) => !omitted.has(relative(staticDir, path)) });
   const manifest = JSON.parse(await readFile(join(staticDir, "manifest.json"), "utf8"));
   const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-  manifest.version = version;
+  manifest.version = releaseVersion(version).manifestVersion;
   if (firefox) {
     // A persistent Firefox background page hosts the shared WebRTC client.
     manifest.manifest_version = 2;
     manifest.browser_specific_settings = {
       gecko: {
-        id: "autonomi@webex",
+        id: firefoxId,
         strict_min_version: `${firefoxVersion}.0`,
         data_collection_permissions: { required: ["browsingActivity"] },
       },

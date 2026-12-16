@@ -72,7 +72,8 @@ The client detects content types and download names itself. It ignores
 legacy MIME and filename hints. Use `ant://` and standard HTML attributes
 for new pages.
 
-See the [privacy policy](PRIVACY.md) and [store release guide](store/README.md).
+See the [privacy policy](PRIVACY.md), [reproducible build instructions](BUILD.md)
+and [store release guide](store/README.md).
 
 ## Example site
 
