@@ -1,10 +1,8 @@
-import { STREAM_PATH_PREFIX } from "./constants.js";
+import { ANT_LINK_PREFIX, STREAM_PATH_PREFIX, VIEWER_PAGE } from "./constants.js";
 
 /**
- * Chromium does not hand unknown schemes to extensions, so an `ant://` link
- * typed into the address bar becomes a search for that text. This rule
- * recognises such a search before its request leaves the browser and
- * redirects it to the file's own URL, which the browser shows or downloads.
+ * When the browser searches for an `ant://` link typed in the address bar,
+ * redirect the search to the extension before the request leaves the browser.
  *
  * The pattern is RE2 (declarativeNetRequest's dialect) and also valid in
  * JavaScript, which lets the tests check it. It matches the query parameters
@@ -22,21 +20,22 @@ export const SEARCH_REDIRECT_PATTERN =
 export const SEARCH_REDIRECT_RULE_ID = 1;
 
 /**
- * Build the dynamic rule; the file URL needs the extension's runtime ID. The
- * captured link body is still percent-encoded from the query string, which is
- * also how a file URL's path carries it.
+ * Use the runtime origin, including the installation-specific Firefox UUID.
+ * Firefox opens its viewer directly and Chrome serves the file at /ant/.
+ * Use literal rule values because Firefox lacks Chrome's runtime enum objects.
  */
 export function searchRedirectRule(extensionOrigin: string): chrome.declarativeNetRequest.Rule {
+  const path = extensionOrigin.startsWith("moz-extension:") ? `/${VIEWER_PAGE}#${ANT_LINK_PREFIX}` : STREAM_PATH_PREFIX;
   return {
     id: SEARCH_REDIRECT_RULE_ID,
     priority: 1,
     action: {
-      type: chrome.declarativeNetRequest.RuleActionType.REDIRECT,
-      redirect: { regexSubstitution: `${extensionOrigin}${STREAM_PATH_PREFIX}\\1` },
+      type: "redirect" as chrome.declarativeNetRequest.RuleActionType,
+      redirect: { regexSubstitution: `${extensionOrigin}${path}\\1` },
     },
     condition: {
       regexFilter: SEARCH_REDIRECT_PATTERN,
-      resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
+      resourceTypes: ["main_frame" as chrome.declarativeNetRequest.ResourceType],
     },
   };
 }

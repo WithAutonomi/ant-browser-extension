@@ -1,4 +1,4 @@
-name: Package Chromium extension
+name: Package Chromium and Firefox extensions
 on:
   pull_request:
   workflow_dispatch:
@@ -30,4 +30,10 @@ jobs:
         with:
           name: chromium-extension
           path: autonomi-*.zip
+          if-no-files-found: error
+      - run: npm run package:firefox
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firefox-extension
+          path: autonomi-*-firefox.zip
           if-no-files-found: error

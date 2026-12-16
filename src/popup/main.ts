@@ -11,6 +11,10 @@ const MEGABYTE = 1024 * 1024;
 const STATUS_POLL_MS = 1000;
 
 const notice = byId<HTMLElement>("daemon-notice");
+// An upgrade can open the popup before the background's onInstalled write.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.showDaemonNotice) notice.hidden = changes.showDaemonNotice.newValue !== true;
+});
 void chrome.storage.local.get("showDaemonNotice").then(({ showDaemonNotice }) => {
   notice.hidden = showDaemonNotice !== true;
 });

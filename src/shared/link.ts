@@ -75,7 +75,9 @@ export function parseSource(input: string): AntSource | undefined {
   if (isLegacyLink(text)) body = body.split(/[?&]/u, 1)[0]!;
   if (RETIRED_MANIFEST_BODY_PATTERN.test(body)) return undefined;
   body = withoutTrailingSlashes(body);
-  if (!body || body.length > MAX_LINK_LENGTH || WHITESPACE_PATTERN.test(body)) return undefined;
+  if (!body || body.length > MAX_LINK_LENGTH) return undefined;
+  // Decoded site paths can include spaces, like manifest entries.
+  if (WHITESPACE_PATTERN.test(body) && !parseSiteBody(body)) return undefined;
   const link = ANT_LINK_PREFIX + body;
   return entry === undefined ? { link } : { link, entry };
 }
@@ -234,8 +236,8 @@ export function parseSiteBody(body: string): { readonly address: string; readonl
 }
 
 /** Extension-relative URL of the viewer page for a source. */
-export function viewerPath(source?: AntSource): string {
-  return source ? `/${VIEWER_PAGE}#${formatSource(source)}` : `/${VIEWER_PAGE}`;
+export function viewerPath(source?: AntSource, { download = false }: StreamUrlOptions = {}): string {
+  return `/${VIEWER_PAGE}${download ? "?download=1" : ""}${source ? `#${formatSource(source)}` : ""}`;
 }
 
 /** Read the source from the viewer's fragment, which may arrive percent-encoded. */

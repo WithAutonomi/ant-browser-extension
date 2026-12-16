@@ -1,17 +1,14 @@
+import { showFirefoxFile } from "../firefox/viewer.js";
 import { formatBytes } from "../shared/format.js";
 import { ANT_LINK_PREFIX } from "../shared/constants.js";
-import { isRetiredManifestLink, parseSiteBody, parseViewerHash, streamPath, type AntSource } from "../shared/link.js";
+import { isRetiredManifestLink, parseSiteBody, parseViewerHash, streamPath, viewerPath, type AntSource } from "../shared/link.js";
 import { sitePath } from "../shared/site.js";
 import { askBackground } from "../shared/messaging.js";
 import { watchNetworkStatus } from "../pages/network-status.js";
 import type { LinkDescription, ManifestEntryInfo } from "../shared/protocol.js";
 
-/**
- * The viewer is only for what is not a single file: the extension's welcome
- * page, the list of a manifest's files, and an explanation of a link that
- * cannot be opened. A single file opens at its own URL, where the browser shows
- * or downloads it as it would any other file.
- */
+// Chromium opens individual files at a URL served by its extension worker.
+// In Firefox the viewer also reads and presents those files.
 const STATUS_POLL_MS = 2000;
 const FILE_BATCH_SIZE = 100;
 
@@ -63,24 +60,30 @@ async function show(source: AntSource | undefined): Promise<void> {
     }
     return;
   }
-  // A page of a website: the service worker serves it, or says what is wrong.
   const site = parseSiteBody(source.link.slice(ANT_LINK_PREFIX.length));
-  if (site) {
+  if (site && !FIREFOX) {
     location.replace(sitePath(site.address, site.path));
     return;
   }
   try {
-    // An address may hold a manifest, which is listed like one a link carries.
-    const description = await askBackground({ type: "describe", link: source.link, stored: true });
-    if (description.kind === "manifest" && source.entry === undefined && description.entries.length !== 1) {
-      showManifest(source, description);
-      setState("manifest");
-      return;
+    if (FIREFOX) byId("opening").hidden = false;
+    const download = FIREFOX && new URLSearchParams(location.search).get("download") === "1";
+    if (!site && !download && source.entry === undefined) {
+      // Both inline manifests and manifests stored at an address can list files.
+      const description = await askBackground({ type: "describe", link: source.link, stored: true });
+      if (description.kind === "manifest" && description.entries.length !== 1) {
+        showManifest(source, description);
+        setState("manifest");
+        return;
+      }
     }
-    // One file: replace this page with the file itself.
-    location.replace(streamPath(source));
+    if (FIREFOX) await showFirefoxFile(source, download);
+    else location.replace(streamPath(source));
   } catch (error) {
+    if (FIREFOX) byId("file").hidden = true;
     showError(error);
+  } finally {
+    if (FIREFOX) byId("opening").hidden = true;
   }
 }
 
@@ -88,7 +91,8 @@ function showManifest(source: AntSource, description: Extract<LinkDescription, {
   document.title = `${description.name ?? "Manifest"} – Autonomi`;
   elements.manifestName.textContent = description.name ?? "Files in this manifest";
   // The files of a manifest stored at an address have paths of their own under it.
-  const address = parseSiteBody(`${source.link.slice(ANT_LINK_PREFIX.length)}/`)?.address;
+  const address = FIREFOX ? undefined : parseSiteBody(`${source.link.slice(ANT_LINK_PREFIX.length)}/`)?.address;
+  const filePath = FIREFOX ? viewerPath : streamPath;
   const { entryList, fileFilter, fileCount, moreFiles } = elements;
   const { entries } = description;
   let matches = entries;
@@ -97,13 +101,13 @@ function showManifest(source: AntSource, description: Extract<LinkDescription, {
     const row = elements.fileRow.content.firstElementChild!.cloneNode(true) as HTMLElement;
     const link = row.querySelector<HTMLAnchorElement>(".file-link")!;
     const file = { link: source.link, entry: entry.name };
-    link.href = address === undefined ? streamPath(file) : sitePath(address, entry.name);
+    link.href = address === undefined ? filePath(file) : sitePath(address, entry.name);
     link.querySelector("span")!.textContent = entry.name;
     const size = row.querySelector<HTMLElement>(".meta")!;
     size.hidden = entry.size === undefined;
     if (entry.size !== undefined) size.textContent = formatBytes(entry.size);
     const download = row.querySelector<HTMLAnchorElement>(".file-download")!;
-    download.href = streamPath(file, { download: true });
+    download.href = filePath(file, { download: true });
     download.title = "Download";
     download.setAttribute("aria-label", `Download ${entry.name}`);
     return row;
