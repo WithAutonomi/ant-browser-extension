@@ -28,6 +28,8 @@ export interface SerializedError {
 
 /** Metadata of one opened file. */
 export interface FileInfo {
+  /** Opaque to the extension pages. Changes on host restart or network switch. */
+  readonly networkId: string;
   readonly name: string;
   readonly size: number;
   /**
@@ -91,6 +93,8 @@ export type HostRequest =
        * it a link is described from its text alone.
        */
       readonly stored?: boolean;
+      /** Keep a viewer lookup on its original bootstrap, including mainnet (""). */
+      readonly expectedBootstrap?: string;
     }
   /**
    * Resolve a path at a file link: inside the website there, or among the
@@ -119,6 +123,8 @@ export type HostRequest =
     }
   | {
       readonly type: "read";
+      /** Bind subsequent blocks to the network that opened this response. */
+      readonly networkId?: string;
       readonly source: AntSource;
       readonly start: number;
       readonly length: number;

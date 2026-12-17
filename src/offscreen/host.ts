@@ -25,7 +25,7 @@ import {
 } from "../shared/constants.js";
 import { previewKind, resolveContentType, sniffContentType } from "../shared/content-type.js";
 import { inlineManifestBytes, parseSiteBody, rawDataMapBytes, sourceKey, type AntSource } from "../shared/link.js";
-import { isTransientConnectionError } from "../shared/connection.js";
+import { checkBootstrap, isTransientConnectionError } from "../shared/connection.js";
 import { askBackground } from "../shared/messaging.js";
 import { waitForRead } from "../shared/read-timeout.js";
 import type { ConnectionState, FileInfo, HostConfig, HostStatus, LinkDescription } from "../shared/protocol.js";
@@ -60,8 +60,8 @@ interface OpenFile {
 interface ReaderSlot {
   readonly opening: Promise<OpenFile>;
   readonly openController: AbortController;
-  /** Preloading delays ordinary cleanup, but yields to a real request under pressure. */
-  prime: "none" | "pending" | "done";
+  /** Only a pending preview without a player can delay idle cleanup. */
+  prime: "none" | "preview" | "started";
   lastUsed: number;
   activeReads: number;
   /** Pages playing the file; it stays open while any of them is open. */
@@ -102,7 +102,7 @@ export class AntHost {
   #connected: AutonomiClient | undefined;
   #config: HostConfig = { bootstrapMultiaddr: "", stayConnected: false };
   #lastConnectAttempt = 0;
-  #networkRevision = 0;
+  #networkId = crypto.randomUUID();
   #lifetime = new AbortController();
   #state: ConnectionState = "idle";
   #network = "mainnet";
@@ -134,14 +134,14 @@ export class AntHost {
   /** A closed SDK client invalidates all its readers. Replay read-only
    * requests once, sharing the replacement client across concurrent callers. */
   async recover<T>(request: () => Promise<T>): Promise<T> {
-    const revision = this.#networkRevision;
+    const revision = this.#networkId;
     if (this.#connected?.closed) this.#closeClient("The network client closed");
     for (let attempt = 0; ; attempt++) {
       const lifetime = this.#lifetime;
       try {
         return await request();
       } catch (error) {
-        if (revision !== this.#networkRevision || (error as { code?: string })?.code !== "CLIENT_CLOSED") throw error;
+        if (revision !== this.#networkId || (error as { code?: string })?.code !== "CLIENT_CLOSED") throw error;
         if (this.#lifetime === lifetime) this.#closeClient("The network client closed");
         if (attempt > 0) throw error;
       }
@@ -162,7 +162,7 @@ export class AntHost {
     this.#config = config;
     this.#network = config.bootstrapMultiaddr ? "custom" : "mainnet";
     if (changed) {
-      this.#networkRevision++;
+      this.#networkId = crypto.randomUUID();
       this.#closeClient("Network settings changed; reconnects on next use");
     }
     this.#connectAhead();
@@ -180,11 +180,18 @@ export class AntHost {
    * whose file is a manifest that is not a website is described as that
    * manifest, which reads the file.
    */
-  async describe(link: string, { stored = false }: { stored?: boolean } = {}): Promise<LinkDescription> {
+  async describe(
+    link: string,
+    { stored = false, expectedBootstrap }: { stored?: boolean; expectedBootstrap?: string } = {},
+  ): Promise<LinkDescription> {
+    checkBootstrap(expectedBootstrap, this.#config.bootstrapMultiaddr);
+    const { signal } = this.#lifetime;
     if (rawDataMapBytes(link)) return { kind: "datamap" };
     const parsed = await this.#parseLink(link);
+    signal.throwIfAborted();
     if (parsed.kind === "manifest") return describeManifest(parsed.manifest);
     const held = stored ? await this.#stored(link) : undefined;
+    signal.throwIfAborted();
     return held?.kind === "manifest" && !held.site ? describeManifest(held.manifest) : { kind: "file" };
   }
 
@@ -214,9 +221,10 @@ export class AntHost {
       if (playback && isMedia(info.contentType)) {
         if (page) slot.pages.add(page);
         if (slot.prime === "none") {
-          slot.prime = "pending";
+          slot.prime = page ? "started" : "preview";
           void file.reads.primePlayback().finally(() => {
-            slot.prime = "done";
+            if (slot.prime !== "preview") return;
+            slot.prime = "started";
             this.#touch(sourceKey(source), slot);
           });
         }
@@ -229,8 +237,13 @@ export class AntHost {
     source: AntSource,
     start: number,
     length: number,
-    { background, media = false, signal, page }: { background: boolean; media?: boolean; signal?: AbortSignal; page?: string },
+    { background, media = false, signal, page, networkId }: {
+      background: boolean; media?: boolean; signal?: AbortSignal; page?: string; networkId?: string;
+    },
   ): Promise<Uint8Array> {
+    if (networkId !== undefined && networkId !== this.#networkId) {
+      throw new Error("Network settings changed. Reopen this link to resume.");
+    }
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length < 0 || length > MAX_READ_BYTES) {
       throw new RangeError(`Invalid read range ${start}+${length}`);
     }
@@ -286,7 +299,7 @@ export class AntHost {
     if (slot.activeReads > 0 || slot.pages.size > 0) return;
     // All slots may have been in use when this read started.
     this.#evictOverflow();
-    if (this.#readers.get(key) !== slot || slot.prime === "pending") return;
+    if (this.#readers.get(key) !== slot || slot.prime === "preview") return;
     slot.closeTimer = setTimeout(() => {
       if (this.#readers.get(key) !== slot || slot.activeReads > 0 || slot.pages.size > 0) return;
       this.#readers.delete(key);
@@ -315,7 +328,12 @@ export class AntHost {
       // Only remove pages on the original reader that were in this
       // request. Another player may have opened while the reply was in flight.
       for (const page of checked.get(slot) ?? []) if (!open.has(page)) slot.pages.delete(page);
-      if (before > 0 && slot.pages.size === 0) this.#touch(key, slot);
+      if (before > 0 && slot.pages.size === 0) {
+        // A player may have adopted a page-less preview. Once it leaves,
+        // the probes alone must not keep the reader alive.
+        if (slot.prime === "preview") slot.prime = "started";
+        this.#touch(key, slot);
+      }
     }
   }
 
@@ -355,13 +373,14 @@ export class AntHost {
   }
 
   async #openFile(source: AntSource, signal: AbortSignal): Promise<OpenFile> {
-    const { target, name: givenName, siteEntry } = await this.#target(source);
+    const networkId = this.#networkId;
+    const { target, name: givenName, siteEntry } = await this.#target(source, signal);
     signal.throwIfAborted();
     const client = await this.#client();
     signal.throwIfAborted();
     const reader = await client.openFile(target, { signal });
     const name = givenName ?? reader.name;
-    const info: FileInfo = { name, size: reader.size, contentType: resolveContentType(reader.contentType, name, NO_BYTES) };
+    const info: FileInfo = { networkId, name, size: reader.size, contentType: resolveContentType(reader.contentType, name, NO_BYTES) };
     return {
       reads: new FileReads(reader),
       ...(siteEntry ? { siteFiles: this.#siteFiles } : {}),
@@ -371,12 +390,13 @@ export class AntHost {
     };
   }
 
-  async #target(source: AntSource): Promise<NamedTarget> {
+  async #target(source: AntSource, signal: AbortSignal): Promise<NamedTarget> {
     const dataMap = rawDataMapBytes(source.link);
     if (dataMap) return { target: source.entry ? { dataMap, name: source.entry } : { dataMap } };
     const inSite = source.entry === undefined ? parseSiteBody(source.link.slice(ANT_LINK_PREFIX.length)) : undefined;
-    if (inSite && inSite.path !== "") return this.#pathTarget(ANT_LINK_PREFIX + inSite.address, inSite.path);
+    if (inSite && inSite.path !== "") return this.#pathTarget(ANT_LINK_PREFIX + inSite.address, inSite.path, signal);
     const parsed = await this.#parseLink(source.link);
+    signal.throwIfAborted();
     if (parsed.kind === "file") {
       if (source.entry === undefined) return { target: parsed.address };
       const held = await this.#stored(source.link);
@@ -407,21 +427,22 @@ export class AntHost {
    * the address is a file of any other kind, that file under the name the
    * path gives it.
    */
-  async #pathTarget(link: string, path: string): Promise<NamedTarget> {
+  async #pathTarget(link: string, path: string, signal: AbortSignal): Promise<NamedTarget> {
     const resolution = await this.site(link, path);
+    signal.throwIfAborted();
     switch (resolution.kind) {
       case "entry":
       case "file":
-        return this.#target({ link, entry: resolution.entry });
+        return this.#target({ link, entry: resolution.entry }, signal);
       case "redirect":
-        return this.#pathTarget(link, resolution.path);
+        return this.#pathTarget(link, resolution.path, signal);
       case "missing":
         throw new Error(`${link} has no file ${path}`);
       case "files":
         // Only a root lists files, and a root is the file at the address.
-        return this.#target({ link });
+        return this.#target({ link }, signal);
       case "not-site":
-        return this.#target({ link, entry: path });
+        return this.#target({ link, entry: path }, signal);
     }
   }
 
@@ -455,7 +476,9 @@ export class AntHost {
    * showing it reads first anyway.
    */
   async #readStored(link: string): Promise<Stored | undefined> {
+    const { signal } = this.#lifetime;
     if ((await this.#parseLink(link)).kind !== "file") return undefined;
+    signal.throwIfAborted();
     const source: AntSource = { link };
     return this.#holding(source, async (file): Promise<Stored | undefined> => {
       const { size } = file.info;

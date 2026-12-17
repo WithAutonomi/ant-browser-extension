@@ -252,7 +252,7 @@ async function serve(request: Request, source: AntSource, download: boolean, pag
   const kind = previewKind(info.contentType);
   const media = playback && (kind === "audio" || kind === "video");
   const body = rangeStream(source, range.start, range.end, {
-    background: download, media, signal: request.signal, ...(media && page ? { page } : {}),
+    background: download, media, networkId: info.networkId, signal: request.signal, ...(media && page ? { page } : {}),
   });
   return new Response(body, { status, headers });
 }
@@ -265,7 +265,7 @@ async function serve(request: Request, source: AntSource, download: boolean, pag
  */
 async function siteTextResponse(request: Request, source: AntSource, info: FileInfo, isPage: boolean): Promise<Response> {
   const address = addressOf(source);
-  const text = latin1Text(await readWhole(source, info.size));
+  const text = latin1Text(await readWhole(source, info));
   let rewritten = isPage ? rewriteSitePage(text, address) : rewriteSiteStylesheet(text, address);
   // A page opened in a tab says when it has scripts that are not running; a
   // page in a frame is part of another page, which is told for itself.
@@ -289,11 +289,11 @@ async function siteTextResponse(request: Request, source: AntSource, info: FileI
   return new Response(request.method === "HEAD" ? null : body, { status: 200, headers });
 }
 
-async function readWhole(source: AntSource, size: number): Promise<Uint8Array> {
+async function readWhole(source: AntSource, { size, networkId }: FileInfo): Promise<Uint8Array> {
   const bytes = new Uint8Array(size);
   for (let offset = 0; offset < size; offset += STREAM_BLOCK_BYTES) {
     const length = Math.min(STREAM_BLOCK_BYTES, size - offset);
-    bytes.set(await waitForRead(askHost({ type: "read", source, start: offset, length }), BLOCK_TIMEOUT_MS), offset);
+    bytes.set(await waitForRead(askHost({ type: "read", source, networkId, start: offset, length }), BLOCK_TIMEOUT_MS), offset);
   }
   return bytes;
 }
@@ -324,7 +324,9 @@ export function rangeStream(
   source: AntSource,
   start: number,
   end: number,
-  { background, media, signal, page }: { background: boolean; media: boolean; signal?: AbortSignal; page?: string },
+  { background, media, signal, page, networkId }: {
+    background: boolean; media: boolean; signal?: AbortSignal; page?: string; networkId: string;
+  },
 ): ReadableStream<Uint8Array> {
   let offset = start;
   const stream = new AbortController();
@@ -338,7 +340,7 @@ export function rangeStream(
         }
         const length = Math.min(STREAM_BLOCK_BYTES, end - offset + 1);
         const bytes = await waitForRead(
-          askHost({ type: "read", source, start: offset, length, background, media, ...(page ? { page } : {}) }, active),
+          askHost({ type: "read", source, networkId, start: offset, length, background, media, ...(page ? { page } : {}) }, active),
           BLOCK_TIMEOUT_MS,
           active,
         ).catch((error: unknown) => {

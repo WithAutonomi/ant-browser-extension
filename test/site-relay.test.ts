@@ -56,7 +56,7 @@ it("skips sandbox media probes for HEAD and keeps playback enabled for GET and o
   });
   const host = vi.mocked(askHost);
   const entry = { kind: "entry", entry: "clip.mp4" } as const;
-  const info = { name: "clip.mp4", size: 1, contentType: "video/mp4" };
+  const info = { networkId: "opened", name: "clip.mp4", size: 1, contentType: "video/mp4" };
   host.mockResolvedValueOnce(entry).mockResolvedValueOnce(info);
   const head = await fetch("HEAD");
   expect(head.status).toBe(200);

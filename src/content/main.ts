@@ -440,7 +440,7 @@ async function fetchWhole(source: AntSource): Promise<Blob> {
       next += 1;
       const start = offsets[index]!;
       const length = Math.min(MAX_READ_BYTES, info.size - start);
-      parts[index] = await askBackground({ type: "read", source, start, length, background: true });
+      parts[index] = await askBackground({ type: "read", source, networkId: info.networkId, start, length, background: true });
     }
   };
   await Promise.all(Array.from({ length: Math.min(EMBED_READ_CONCURRENCY, offsets.length) }, worker));

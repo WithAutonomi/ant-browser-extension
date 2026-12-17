@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: WithAutonomi/ant-browser-sdk
-          ref: 6d10d3fb040d9843a803b6547db34382f6824bde # SDK PR 15, ant-client main 9ea7901
+          ref: 996f0b939751feebd779758491b42d820b6af204 # SDK PR 15, ant-client main 9ea7901
           path: sdk
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

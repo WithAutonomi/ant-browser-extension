@@ -265,11 +265,16 @@ read the file, as with the `.datamap` file itself.
   media pull has an ID so the offscreen host can withdraw one player after
   a seek, a cancelled response or a deadline. An interrupted message can
   still leave work running until the host deadline. The extension
-  handles HTTP ranges, deadlines and download queue priority. A video
+  gives each consumer its own deadline, even when it joins a queued
+  download. Closing the last player releases stalled header and index probes
+  after the usual reader grace period. A video
   response can continue at the next plaintext chunk boundary. Downloads
   keep exact reads. The extension uses the standard WebRTC limits and
   the existing SDK cache sizes. With SDK 0.1.5 it still issues exact
   header and tail reads and shares outstanding calls locally.
+  Viewer retries stay on the original bootstrap. Switching networks
+  interrupts an open extension stream so its next block cannot be
+  fetched from another network. Reopen the link to use the new network.
 - **Address bar.** Chromium does not let extensions register new URL schemes, so
   `ant://…` typed into the address bar becomes a search. A
   `declarativeNetRequest` rule recognises that search on common engines (Google,
@@ -432,7 +437,7 @@ npm run package    # Build a versioned store ZIP (requires zip and unzip)
 While the release lockfile selects SDK 0.1.5, pull requests build two
 Chromium packages. The `chromium-extension` artifact uses the published SDK
 and exact reads. The `chromium-extension-playback-preview` artifact uses the
-[pinned SDK build](https://github.com/WithAutonomi/ant-browser-sdk/commit/6d10d3fb040d9843a803b6547db34382f6824bde)
+[pinned SDK build](https://github.com/WithAutonomi/ant-browser-sdk/commit/996f0b939751feebd779758491b42d820b6af204)
 with [ant-client main](https://gitlab.com/autonomi/ant-client/-/commit/9ea790100a2d700fca7c38d1f006d13af3935a62).
 The preview job verifies WASM provenance and checks the binary and licence
 notices inside the ZIP. Tag builds use only the release lockfile.

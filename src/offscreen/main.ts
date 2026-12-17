@@ -46,7 +46,7 @@ async function handle(request: HostRequest, signal?: AbortSignal): Promise<unkno
     case "configure":
       return host.configure(request.config);
     case "describe":
-      return host.describe(request.link, { stored: request.stored ?? false });
+      return host.describe(request.link, request);
     case "site":
       return host.site(request.link, request.path);
     case "open":
@@ -58,6 +58,7 @@ async function handle(request: HostRequest, signal?: AbortSignal): Promise<unkno
     case "read":
       return host.read(request.source, request.start, request.length, {
         background: request.background ?? false,
+        ...(request.networkId !== undefined ? { networkId: request.networkId } : {}),
         media: request.media ?? false,
         ...(request.page ? { page: request.page } : {}),
         ...(signal ? { signal } : {}),

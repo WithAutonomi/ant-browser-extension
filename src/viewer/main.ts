@@ -1,7 +1,8 @@
-import { isTransientConnectionError } from "../shared/connection.js";
+import { checkBootstrap, isTransientConnectionError } from "../shared/connection.js";
 import { formatBytes } from "../shared/format.js";
 import { ANT_LINK_PREFIX } from "../shared/constants.js";
 import { isRetiredManifestLink, parseSiteBody, parseViewerHash, streamPath, type AntSource } from "../shared/link.js";
+import { loadSettings } from "../shared/settings.js";
 import { sitePath } from "../shared/site.js";
 import { askBackground } from "../shared/messaging.js";
 import { watchNetworkStatus } from "../pages/network-status.js";
@@ -57,7 +58,7 @@ window.addEventListener("hashchange", () => location.reload());
 
 void show(parseViewerHash(location.hash));
 
-async function show(source: AntSource | undefined, canRetry = true): Promise<void> {
+async function show(source: AntSource | undefined, retryBootstrap?: string): Promise<void> {
   if (!source) {
     if (isRetiredManifestLink(location.hash.slice(1))) {
       showError(new Error("Links that start with ant://manifest/ are no longer opened. Remove “manifest/” from the link and open it again."));
@@ -75,9 +76,20 @@ async function show(source: AntSource | undefined, canRetry = true): Promise<voi
     location.replace(sitePath(site.address, site.path));
     return;
   }
+  const hash = location.hash;
+  let bootstrap: string | undefined;
   try {
+    bootstrap = (await loadSettings()).bootstrapMultiaddr;
+    if (location.hash !== hash) return;
+    checkBootstrap(retryBootstrap, bootstrap);
     // An address may hold a manifest, which is listed like one a link carries.
-    const description = await askBackground({ type: "describe", link: source.link, stored: true });
+    const description = await askBackground({
+      type: "describe", link: source.link, stored: true, expectedBootstrap: bootstrap,
+    });
+    // A settings change can overtake a successful reply on its way back
+    // from the host. A redirect would open the address on the new network.
+    checkBootstrap(bootstrap, (await loadSettings()).bootstrapMultiaddr);
+    if (location.hash !== hash) return;
     if (description.kind === "manifest" && source.entry === undefined && description.entries.length !== 1) {
       showManifest(source, description);
       setState("manifest");
@@ -87,12 +99,11 @@ async function show(source: AntSource | undefined, canRetry = true): Promise<voi
     location.replace(streamPath(source));
   } catch (error) {
     showError(error);
-    if (canRetry && isTransientConnectionError(error)) {
-      const hash = location.hash;
+    if (retryBootstrap === undefined && bootstrap !== undefined && isTransientConnectionError(error)) {
       retryWhenConnected = () => {
         if (location.hash !== hash) return;
         elements.error.hidden = true;
-        void show(source, false);
+        void show(source, bootstrap);
       };
     }
   }
