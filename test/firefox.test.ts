@@ -56,22 +56,22 @@ describe("Firefox file reads", () => {
       .mockResolvedValueOnce({ ok: true, value: Uint8Array.of(0, 255) });
     vi.stubGlobal("chrome", { runtime: { sendMessage } });
     const progress: number[] = [];
-    const blob = await readBlob(source, size, (bytes) => progress.push(bytes));
+    const blob = await readBlob(source, { size, networkId: "opened" }, (bytes) => progress.push(bytes));
     expect(progress).toEqual([MAX_READ_BYTES, size]);
     expect(blob.size).toBe(size);
     expect(new Uint8Array(await blob.slice(-3).arrayBuffer())).toEqual(Uint8Array.of(42, 0, 255));
     expect(sendMessage).toHaveBeenLastCalledWith({
       target: "background",
-      request: { type: "read", source, start: MAX_READ_BYTES, length: 2, background: true },
+      request: { type: "read", source, start: MAX_READ_BYTES, length: 2, networkId: "opened", background: true },
     });
   });
 
   it("never returns a partial file and does not request empty ranges", async () => {
     const sendMessage = vi.fn().mockResolvedValue({ ok: true, value: new Uint8Array(1) });
     vi.stubGlobal("chrome", { runtime: { sendMessage } });
-    expect((await readBlob({ link }, 0)).size).toBe(0);
+    expect((await readBlob({ link }, { size: 0, networkId: "opened" })).size).toBe(0);
     expect(sendMessage).not.toHaveBeenCalled();
-    await expect(readBlob({ link }, 2)).rejects.toThrow("Received 1 bytes at 0, expected 2");
+    await expect(readBlob({ link }, { size: 2, networkId: "opened" })).rejects.toThrow("Received 1 bytes at 0, expected 2");
   });
 });
 

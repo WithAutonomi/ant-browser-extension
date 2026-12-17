@@ -1,4 +1,4 @@
-import { ADDRESS_HEX_LENGTH, STREAM_BLOCK_BYTES } from "./constants.js";
+import { ADDRESS_HEX_LENGTH, BLOCK_TIMEOUT_MS, SITE_QUESTION_TIMEOUT_MS, STREAM_BLOCK_BYTES } from "./constants.js";
 
 /**
  * Websites that run their scripts. A website can open on its own subdomain of
@@ -141,13 +141,35 @@ export const SITE_RELAY_VERSION = 1;
 /** What a site's service worker asks the extension. The site is the one whose page carries the request. */
 export type SiteRelayRequest =
   /** Resolve a path (decoded, without a leading slash; empty for the root) and open its file. */
-  | { readonly id: number; readonly type: "open"; readonly version: number; readonly path: string }
+  | {
+      readonly id: number;
+      readonly type: "open";
+      readonly version: number;
+      readonly path: string;
+      /** HEAD skips media probes. Older workers omit this flag. */
+      readonly playback?: boolean;
+    }
   /** Read bytes of an entry `open` named. */
-  | { readonly id: number; readonly type: "read"; readonly entry: string; readonly start: number; readonly length: number };
+  | {
+      readonly id: number;
+      readonly type: "read";
+      /** Echo the binding returned on open. Absent with an older worker or extension. */
+      readonly siteNetwork?: string;
+      readonly entry: string;
+      readonly start: number;
+      readonly length: number;
+      /** Absent on older workers, which stop listening after two minutes. */
+      readonly timeoutMs?: number;
+    };
+
+/** Never extend a read past the local limit, even if a page requests more. */
+export function siteReadTimeoutMs(timeoutMs?: number): number {
+  return timeoutMs === SITE_QUESTION_TIMEOUT_MS ? BLOCK_TIMEOUT_MS : 115_000;
+}
 
 /** What a path of a site is. */
 export type SiteOpened =
-  | { readonly kind: "file"; readonly entry: string; readonly size: number; readonly contentType: string }
+  | { readonly kind: "file"; readonly entry: string; readonly siteNetwork?: string; readonly size: number; readonly contentType: string }
   /** Another path of the same site, such as a folder named without its slash. */
   | { readonly kind: "redirect"; readonly path: string }
   | { readonly kind: "missing" }

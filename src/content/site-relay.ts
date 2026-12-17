@@ -30,26 +30,37 @@ export function startSiteRelay(settings: Settings): void {
     if (!controller) return false;
     const channel = new MessageChannel();
     let extension: chrome.runtime.Port | undefined;
+    const pending = new Set<number>();
+    const disconnected = (id: number, message: string): void => {
+      const answer: SiteRelayAnswer = { id, ok: false, message, disconnected: true };
+      channel.port1.postMessage(answer);
+    };
+    const lostPort = (message: string): void => {
+      extension = undefined;
+      for (const id of pending) disconnected(id, message);
+      pending.clear();
+    };
     const connect = (): chrome.runtime.Port => {
       const port = chrome.runtime.connect({ name: SITE_RELAY_PORT });
       port.onMessage.addListener((answer: SiteRelayAnswer) => {
+        if (extension !== port || !pending.delete(answer.id)) return;
         // File bytes move to the worker rather than being copied again.
         channel.port1.postMessage(answer, answer.ok && answer.value instanceof Uint8Array ? [answer.value.buffer] : []);
       });
-      // The extension's worker sleeps when idle; the next request connects again.
+      // A disconnect can strand a request already sent. Tell the site
+      // worker immediately so its bounded retry can use another port.
       port.onDisconnect.addListener(() => {
-        if (extension === port) extension = undefined;
+        if (extension === port) lostPort("The connection to the extension closed");
       });
       return port;
     };
     channel.port1.onmessage = (event: MessageEvent<SiteRelayRequest>) => {
+      pending.add(event.data.id);
       try {
         extension ??= connect();
         extension.postMessage(event.data);
       } catch (error) {
-        // The extension was reloaded or removed; this page can no longer reach it.
-        const answer: SiteRelayAnswer = { id: event.data.id, ok: false, message: error instanceof Error ? error.message : String(error), disconnected: true };
-        channel.port1.postMessage(answer);
+        lostPort(error instanceof Error ? error.message : String(error));
       }
     };
     controller.postMessage({ type: SITE_PORT_MESSAGE }, [channel.port2]);

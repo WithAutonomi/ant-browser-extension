@@ -1,6 +1,6 @@
 import { serveRequests } from "../shared/messaging.js";
 import type { HostRequest } from "../shared/protocol.js";
-import { handleHostRequest } from "./requests.js";
+import { createHostHandler } from "./requests.js";
 import { AntHost } from "./host.js";
 
 // Only the offscreen document the background creates is the host. A copy
@@ -11,4 +11,4 @@ const host = new AntHost();
 
 // Registered synchronously: the background relays its first request as soon as
 // this document has loaded.
-serveRequests<HostRequest>("offscreen", (request) => handleHostRequest(host, request));
+serveRequests<HostRequest>("offscreen", createHostHandler(host));

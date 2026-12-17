@@ -252,6 +252,22 @@ background page to host the WebRTC client, which keeps **Stay connected**
 working between requests. The browser's structured clone messaging carries
 the verified bytes to the viewer and content scripts. Firefox uses its own
 `moz-extension://` viewer URL for clicks, the address bar and search redirects.
+Firefox builds previews and downloads from exact reads and skips playback
+probes. Both browsers use the SDK's standard WebRTC limits and cache sizes.
+Concurrent requests to open the same file share an opening deadline. Once
+the file is open, each exact read gets its own deadline, even when it joins
+a queued download.
+
+Both browsers retry transient connection failures and share one replacement
+client if the SDK closes. The viewer can retry once when the connection
+returns. It checks the original bootstrap address before retrying. Changing
+networks interrupts open responses so the next block cannot come from a
+different network. Reopen the link to use the new network.
+
+For sandboxed sites, the site worker can reconnect through another open page
+if its message port closes. Both the extension and the site worker must be
+updated to prevent a response from continuing across networks. Older workers
+remain compatible with the original protocol.
 
 Chromium uses Manifest V3 and splits the same work between two contexts.
 
@@ -298,8 +314,14 @@ Chromium uses Manifest V3 and splits the same work between two contexts.
   several files, in the link or stored at its address, opens a list of them
   instead; the extension's `viewer.html`
   page is only for that list, the welcome page, and links that cannot be opened.
-  Media files have their first 1 MiB and last 64 KiB read ahead as soon as they
-  open, as the SDK's own media sources do.
+- **Media playback.** The SDK 0.2.0 reader checks the header and index,
+  including a bounded search for large MP4 indexes. A video or audio read
+  can finish at a chunk boundary. The next read starts at the first byte
+  still owed to the player. Downloads and HEAD requests skip these probes.
+  When a player seeks or cancels a response, the extension identifies the
+  affected read so the SDK can stop work once nobody else needs the bytes.
+  If that message is lost, the host deadline still bounds the read. Closing
+  the last player releases stalled probes after the reader grace period.
 - **Address bar.** Chromium does not let extensions register new URL schemes, so
   `ant://…` typed into the address bar becomes a search. A
   `declarativeNetRequest` rule recognises that search on common engines (Google,
@@ -468,6 +490,7 @@ npm run test:firefox -- --live # Also check a mainnet embed, download and previe
 npm run test:firefox -- --sandbox # Test the published static site and script sandbox
 npm run e2e        # Run Chromium UI checks, simulate an upgrade, then test against mainnet
 npm run e2e:sandbox # Check the published example site on autonomi-sandbox.com
+node scripts/sdk-ranges.mjs # Compare concurrent and sequential reads without the extension
 npm run package    # Build autonomi-<version>.zip (requires zip and unzip)
 npm run package:firefox # Build autonomi-<version>-firefox.zip
 ```
@@ -493,6 +516,16 @@ Testing when Playwright has installed it (`npx playwright install chromium`),
 otherwise your installed Google Chrome, or the browser at `CHROME_PATH`. For
 `e2e`, set `ANT_E2E_ADDRESS` to test another public file, `ANT_E2E_IMAGE` for
 another small public image, and `HEADED=1` to watch.
+
+To investigate slow seeks, run `node scripts/sdk-ranges.mjs` on each network
+with the same browser and no other active downloads. Each run opens a fresh
+SDK client, reads the first 4 KiB, then the head and tail, then 1 MiB at the
+midpoint of the public video. Pass `parallel` or `serial` to run only one
+head and tail ordering. `CHROME_PATH` and `ANT_E2E_ADDRESS` also work here.
+The output includes timings in milliseconds and WebRTC connection counts.
+Open connections include pending dials and may share peers. Received bytes
+include discovery and speculative traffic, so an increase alone cannot
+confirm that a particular read is progressing.
 
 ```
 src/

@@ -1,4 +1,6 @@
-import { ANT_LINK_PREFIX, BLOCK_TIMEOUT_MS } from "../shared/constants.js";
+import { siteNetworkToken } from "../shared/connection.js";
+import { waitForRead } from "../shared/read-timeout.js";
+import { ANT_LINK_PREFIX } from "../shared/constants.js";
 import { viewerPath } from "../shared/link.js";
 import type { HostRequest, ResponseOf } from "../shared/protocol.js";
 import { serializeError } from "../shared/messaging.js";
@@ -7,6 +9,7 @@ import { sitePath } from "../shared/site.js";
 import {
   siteAddressOf,
   siteOrigin,
+  siteReadTimeoutMs,
   siteUrl,
   SITE_READ_BYTES,
   SITE_RELAY_PORT,
@@ -87,7 +90,7 @@ async function answer(askHost: AskHost, origin: string | undefined, request: Sit
   if (address === undefined) throw new Error("This page is not a website on the extension's site domain");
   if (request.type === "open") {
     if (request.version !== SITE_RELAY_VERSION) throw new Error("The site domain's worker and this extension are different versions");
-    return open(askHost, address, request.path, settings.siteScripts);
+    return open(askHost, address, request.path, settings, request.playback !== false);
   }
   if (request.type === "read") {
     // Off means off for a page that was already open, too: no more of the site goes to the sandbox.
@@ -97,15 +100,16 @@ async function answer(askHost: AskHost, origin: string | undefined, request: Sit
   throw new Error("Unknown request");
 }
 
-async function open(askHost: AskHost, address: string, path: string, scriptsOn: boolean): Promise<SiteOpened> {
+async function open(askHost: AskHost, address: string, path: string, settings: Settings, playback: boolean): Promise<SiteOpened> {
   if (typeof path !== "string") throw new Error("A path is text");
   const link = ANT_LINK_PREFIX + address;
   const leave = (path: string): SiteOpened => ({
     kind: "leave",
     url: chrome.runtime.getURL(FIREFOX ? viewerPath({ link: `${link}/${path}` }) : sitePath(address, path)),
   });
-  if (!scriptsOn) return leave(path);
-  const resolution = await askHost({ type: "site", link, path });
+  if (!settings.siteScripts) return leave(path);
+  const expectedBootstrap = settings.bootstrapMultiaddr;
+  const resolution = await askHost({ type: "site", link, path, expectedBootstrap });
   switch (resolution.kind) {
     case "not-site":
       // The address is a file; the extension shows it as one.
@@ -119,8 +123,9 @@ async function open(askHost: AskHost, address: string, path: string, scriptsOn: 
     case "redirect":
       return { kind: "redirect", path: resolution.path };
     case "entry": {
-      const info = await askHost({ type: "open", source: { link, entry: resolution.entry } });
-      return { kind: "file", entry: resolution.entry, size: info.size, contentType: info.contentType };
+      const info = await askHost({ type: "open", source: { link, entry: resolution.entry }, playback, expectedBootstrap });
+      const siteNetwork = await siteNetworkToken(info.networkId, link);
+      return { kind: "file", entry: resolution.entry, siteNetwork, size: info.size, contentType: info.contentType };
     }
   }
 }
@@ -130,22 +135,13 @@ async function read(askHost: AskHost, address: string, request: Extract<SiteRela
   if (typeof entry !== "string" || !Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length <= 0 || length > SITE_READ_BYTES) {
     throw new Error("Not a valid read");
   }
-  const reading = askHost({ type: "read", source: { link: ANT_LINK_PREFIX + address, entry }, start, length });
-  return withTimeout(reading, BLOCK_TIMEOUT_MS);
-}
-
-function withTimeout<Value>(promise: Promise<Value>, milliseconds: number): Promise<Value> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Timed out waiting for Autonomi data")), milliseconds);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
+  const { siteNetwork } = request;
+  if (siteNetwork !== undefined && (typeof siteNetwork !== "string" || !/^[a-f0-9]{64}$/u.test(siteNetwork))) {
+    throw new Error("Invalid network identifier");
+  }
+  const reading = askHost({
+    type: "read", source: { link: ANT_LINK_PREFIX + address, entry }, start, length,
+    ...(siteNetwork !== undefined ? { siteNetwork } : {}),
   });
+  return waitForRead(reading, siteReadTimeoutMs(request.timeoutMs));
 }

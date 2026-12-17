@@ -1,4 +1,4 @@
-import { BLOCK_TIMEOUT_MS } from "../shared/constants.js";
+import { SITE_QUESTION_TIMEOUT_MS } from "../shared/constants.js";
 import { parseRange } from "../shared/range.js";
 import {
   SITE_BOOTSTRAP_ATTRIBUTE,
@@ -48,7 +48,13 @@ const SITE_REFERRER_POLICY = "same-origin";
 /** One port per open page of this site, each leading to the extension through that page. */
 const ports = new Map<string, MessagePort>();
 const pending = new Map<number, (answer: SiteRelayAnswer) => void>();
-const portWaiters: Array<(port: MessagePort | undefined) => void> = [];
+interface PagePort {
+  readonly page: string;
+  readonly port: MessagePort;
+}
+
+let waiting: Promise<PagePort | undefined> | undefined;
+let handOver: ((connection: PagePort) => void) | undefined;
 let nextId = 0;
 
 class NotConnected extends Error {}
@@ -69,7 +75,7 @@ self.addEventListener("message", (event) => {
       done(message.data);
     }
   };
-  for (const resolve of portWaiters.splice(0)) resolve(port);
+  handOver?.({ page: page.id, port });
   page.postMessage({ type: SITE_PORT_READY_MESSAGE });
 });
 
@@ -89,7 +95,9 @@ async function respond(request: Request): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text(405, "Method not allowed");
   const path = decodePath(new URL(request.url).pathname);
   if (path === undefined) return text(400, "Not a path of this site");
-  const opened = (await ask({ type: "open", version: SITE_RELAY_VERSION, path })) as SiteOpened;
+  const opened = (await ask({
+    type: "open", version: SITE_RELAY_VERSION, path, playback: request.method !== "HEAD",
+  })) as SiteOpened;
   switch (opened.kind) {
     case "missing":
       return text(404, "This site has no such page");
@@ -103,7 +111,9 @@ async function respond(request: Request): Promise<Response> {
   }
 }
 
-async function fileResponse(request: Request, file: Extract<SiteOpened, { kind: "file" }>): Promise<Response> {
+type SiteFile = Extract<SiteOpened, { kind: "file" }>;
+
+async function fileResponse(request: Request, file: SiteFile): Promise<Response> {
   const range = parseRange(request.headers.get("range"), file.size);
   if (!range) {
     return new Response(null, { status: 416, headers: { "Accept-Ranges": "bytes", "Content-Range": `bytes */${file.size}`, "Cache-Control": "no-store" } });
@@ -125,19 +135,22 @@ async function fileResponse(request: Request, file: Extract<SiteOpened, { kind: 
   // navigating is the one carrying this request, and the browser discards it
   // as soon as the response starts; the new page can carry requests only once
   // it has bytes to parse. Most pages fit in this block whole.
-  const first = await readBlock(file.entry, range.start, range.end);
-  return new Response(rangeStream(file.entry, first, range.start + first.byteLength, range.end), { status, headers });
+  const first = await readBlock(file, range.start, range.end);
+  return new Response(rangeStream(file, first, range.start + first.byteLength, range.end), { status, headers });
 }
 
-async function readBlock(entry: string, offset: number, end: number): Promise<Uint8Array> {
+async function readBlock(file: SiteFile, offset: number, end: number): Promise<Uint8Array> {
   const length = Math.min(SITE_READ_BYTES, end - offset + 1);
-  const bytes = (await ask({ type: "read", entry, start: offset, length })) as Uint8Array;
+  const bytes = (await ask({
+    type: "read", entry: file.entry, start: offset, length, timeoutMs: SITE_QUESTION_TIMEOUT_MS,
+    ...(file.siteNetwork !== undefined ? { siteNetwork: file.siteNetwork } : {}),
+  })) as Uint8Array;
   if (bytes.byteLength !== length) throw new Error(`Read ${bytes.byteLength} bytes at ${offset}, expected ${length}`);
   return bytes;
 }
 
 /** `first`, already read, then the blocks from `next` to `end`. */
-function rangeStream(entry: string, first: Uint8Array, next: number, end: number): ReadableStream<Uint8Array> {
+function rangeStream(file: SiteFile, first: Uint8Array, next: number, end: number): ReadableStream<Uint8Array> {
   let offset = next;
   let cancelled = false;
   return new ReadableStream<Uint8Array>(
@@ -147,7 +160,7 @@ function rangeStream(entry: string, first: Uint8Array, next: number, end: number
         if (offset > end) controller.close();
       },
       async pull(controller) {
-        const bytes = await readBlock(entry, offset, end);
+        const bytes = await readBlock(file, offset, end);
         if (cancelled) return;
         controller.enqueue(bytes);
         offset += bytes.byteLength;
@@ -172,7 +185,7 @@ async function ask(question: Question, attempts = ATTEMPTS): Promise<SiteOpened 
     return await send(found.page, found.port, question);
   } catch (error) {
     if (!(error instanceof Disconnected)) throw error;
-    ports.delete(found.page);
+    if (ports.get(found.page) === found.port) ports.delete(found.page);
     if (attempts <= 1) throw new NotConnected();
     return ask(question, attempts - 1);
   }
@@ -183,7 +196,7 @@ function send(page: string, port: MessagePort, question: Question): Promise<Site
     const id = ++nextId;
     const timer = setTimeout(() => {
       if (pending.delete(id)) fail(new Error("The Autonomi extension did not answer"));
-    }, BLOCK_TIMEOUT_MS);
+    }, SITE_QUESTION_TIMEOUT_MS);
     // A page that closes takes its port with it without a word, so the answer would never come.
     const pageCheck = setInterval(() => {
       void self.clients.get(page).then((open) => {
@@ -203,26 +216,38 @@ function send(page: string, port: MessagePort, question: Question): Promise<Site
       if (answer.ok) resolve(answer.value);
       else reject(answer.disconnected ? new Disconnected(answer.message) : new Error(answer.message));
     });
-    port.postMessage({ ...question, id });
+    try {
+      port.postMessage({ ...question, id });
+    } catch {
+      pending.delete(id);
+      fail(new Disconnected("The page carrying the request disconnected"));
+    }
   });
 }
 
 /** A port of an open page of this site. After this worker restarted it has none, and asks the pages. */
-async function getPort(): Promise<{ readonly page: string; readonly port: MessagePort } | undefined> {
+async function getPort(): Promise<PagePort | undefined> {
   const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const open = new Set(pages.map((page) => page.id));
   for (const page of ports.keys()) if (!open.has(page)) ports.delete(page);
   for (const [page, port] of ports) return { page, port };
   if (pages.length === 0) return undefined;
-  const asked = new Promise<MessagePort | undefined>((resolve) => {
-    portWaiters.push(resolve);
-    setTimeout(() => resolve(undefined), PORT_WAIT_MS);
-  });
-  for (const page of pages) page.postMessage({ type: SITE_PORT_NEEDED_MESSAGE });
-  const port = await asked;
-  if (!port) return undefined;
-  for (const [page, known] of ports) if (known === port) return { page, port };
-  return undefined;
+  // One port loss can strand many reads. Ask each page only once and
+  // share its first answer. Release the waiter even if no page replies.
+  if (!waiting) {
+    waiting = new Promise<PagePort | undefined>((resolve) => {
+      const timer = setTimeout(() => resolve(undefined), PORT_WAIT_MS);
+      handOver = (connection) => {
+        clearTimeout(timer);
+        resolve(connection);
+      };
+    }).finally(() => {
+      waiting = undefined;
+      handOver = undefined;
+    });
+    for (const page of pages) page.postMessage({ type: SITE_PORT_NEEDED_MESSAGE });
+  }
+  return waiting;
 }
 
 function decodePath(pathname: string): string | undefined {

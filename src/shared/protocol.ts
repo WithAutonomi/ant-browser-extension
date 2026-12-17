@@ -27,6 +27,8 @@ export interface SerializedError {
 
 /** Metadata of one opened file. */
 export interface FileInfo {
+  /** Opaque to the extension pages. Changes on host restart or network switch. */
+  readonly networkId: string;
   readonly name: string;
   readonly size: number;
   /**
@@ -90,6 +92,8 @@ export type HostRequest =
        * it a link is described from its text alone.
        */
       readonly stored?: boolean;
+      /** Keep a viewer lookup on its original bootstrap, including mainnet (""). */
+      readonly expectedBootstrap?: string;
     }
   /**
    * Resolve a path at a file link: inside the website there, or among the
@@ -97,9 +101,13 @@ export type HostRequest =
    * the file's first bytes, and the whole file when it is a manifest small
    * enough to be read as one.
    */
-  | { readonly type: "site"; readonly link: string; readonly path: string }
+  | { readonly type: "site"; readonly link: string; readonly path: string; readonly expectedBootstrap?: string }
   | {
       readonly type: "open";
+      /** Bind a viewer or site lookup to the settings that started it. */
+      readonly expectedBootstrap?: string;
+      /** Embedded resources must use the network that opened the page. */
+      readonly networkId?: string;
       readonly source: AntSource;
       /**
        * Default true: wait for the file's first bytes when its name and
@@ -107,6 +115,8 @@ export type HostRequest =
        * Callers that read the whole file pass false and detect the type themselves.
        */
       readonly detectType?: boolean;
+      /** Disable speculative media reads for attachments and header-only requests. */
+      readonly playback?: boolean;
       /**
        * The page (service-worker client ID) that streams the file. A video or
        * audio file stays open while that page is open, so the player can seek
@@ -116,12 +126,23 @@ export type HostRequest =
     }
   | {
       readonly type: "read";
+      /** Bind subsequent blocks to the network that opened this response. */
+      readonly networkId?: string;
+      /** Sandboxed sites use a site-specific value instead of the host ID. */
+      readonly siteNetwork?: string;
       readonly source: AntSource;
       readonly start: number;
       readonly length: number;
       /** Queue behind reads of smaller files, as page resources and downloads do. */
       readonly background?: boolean;
-    };
+      /** Accept a positive prefix ending at a media chunk boundary. */
+      readonly media?: boolean;
+      /** Rebind the player if this pull needs a replacement reader. */
+      readonly page?: string;
+      /** Unique to one HTTP pull, even when two players read identical bytes. */
+      readonly readId?: string;
+    }
+  | { readonly type: "cancel-media"; readonly readId: string };
 
 export type TabDisposition = "current" | "foreground" | "background";
 
@@ -147,6 +168,7 @@ export interface ResponseMap {
   site: SiteResolution;
   open: FileInfo;
   read: Uint8Array;
+  "cancel-media": null;
   "open-link": null;
   "open-pages": string[];
 }

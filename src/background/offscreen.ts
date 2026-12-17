@@ -49,7 +49,25 @@ export async function hasOffscreenDocument(): Promise<boolean> {
 }
 
 /** Send a request to the network host, creating it first if needed. */
-export async function askHost<Request extends HostRequest>(request: Request): Promise<ResponseOf<Request>> {
+export async function askHost<Request extends HostRequest>(
+  request: Request,
+  signal?: AbortSignal,
+): Promise<ResponseOf<Request>> {
+  signal?.throwIfAborted();
   await ensureOffscreenDocument();
-  return sendRequest("offscreen", request);
+  signal?.throwIfAborted();
+  if (!signal || request.type !== "read" || !request.media || request.background) {
+    return sendRequest("offscreen", request);
+  }
+  const readId = crypto.randomUUID();
+  const cancel = () => {
+    // The host may have gone away. Cancellation must never recreate it.
+    void sendRequest("offscreen", { type: "cancel-media", readId }).catch(() => undefined);
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await sendRequest("offscreen", { ...request, readId });
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }

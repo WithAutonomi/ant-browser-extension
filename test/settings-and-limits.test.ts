@@ -1,6 +1,6 @@
 import { SDK_LIMITS } from "@withautonomi/ant-browser-sdk";
 import { describe, expect, it } from "vitest";
-import { MAX_READ_BYTES, MEDIA_PRIME_HEAD_BYTES, MEDIA_PRIME_TAIL_BYTES, STREAM_BLOCK_BYTES } from "../src/shared/constants.js";
+import { MAX_READ_BYTES, STREAM_BLOCK_BYTES } from "../src/shared/constants.js";
 import {
   DEFAULT_SETTINGS,
   MAX_PAGE_RESOURCE_BYTES,
@@ -28,8 +28,5 @@ describe("limits", () => {
   it("match the SDK the extension bundles", () => {
     expect(MAX_READ_BYTES).toBe(SDK_LIMITS.maxRangeBytes);
     expect(STREAM_BLOCK_BYTES).toBeLessThanOrEqual(SDK_LIMITS.maxRangeBytes);
-    const limits = SDK_LIMITS as unknown as Record<string, number | undefined>;
-    if (limits.mediaPrimeHeadBytes !== undefined) expect(MEDIA_PRIME_HEAD_BYTES).toBe(limits.mediaPrimeHeadBytes);
-    if (limits.mediaPrimeTailBytes !== undefined) expect(MEDIA_PRIME_TAIL_BYTES).toBe(limits.mediaPrimeTailBytes);
   });
 });

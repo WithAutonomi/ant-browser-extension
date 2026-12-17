@@ -14,6 +14,7 @@ import { addScriptsNotice, pageHasScripts, SITE_SCRIPTS_SETTINGS_ID } from "../s
 import { loadSettings } from "../shared/settings.js";
 import { parseRange } from "../shared/range.js";
 import type { FileInfo } from "../shared/protocol.js";
+import { waitForRead } from "../shared/read-timeout.js";
 import { askHost } from "./offscreen.js";
 import { sandboxUrlOf, siteDomainUrl } from "./site-relay.js";
 
@@ -210,7 +211,8 @@ async function serve(request: Request, source: AntSource, download: boolean, pag
     return textResponse(405, "Method not allowed");
   }
   // A download has no page; the file stays open only while it transfers.
-  const info = await askHost({ type: "open", source, ...(page && !download ? { page } : {}) });
+  const playback = !download && request.method !== "HEAD";
+  const info = await askHost({ type: "open", source, playback, ...(page && playback ? { page } : {}) });
   const range = parseRange(request.headers.get("range"), info.size);
   if (!range) {
     return new Response(null, {
@@ -247,7 +249,12 @@ async function serve(request: Request, source: AntSource, download: boolean, pag
   const status = range.partial ? 206 : 200;
   if (request.method === "HEAD" || length === 0) return new Response(null, { status, headers });
   // A download is a bulk transfer; it waits behind page resources and players.
-  return new Response(rangeStream(source, range.start, range.end, download), { status, headers });
+  const kind = previewKind(info.contentType);
+  const media = playback && (kind === "audio" || kind === "video");
+  const body = rangeStream(source, range.start, range.end, {
+    background: download, media, networkId: info.networkId, signal: request.signal, ...(media && page ? { page } : {}),
+  });
+  return new Response(body, { status, headers });
 }
 
 /**
@@ -258,7 +265,7 @@ async function serve(request: Request, source: AntSource, download: boolean, pag
  */
 async function siteTextResponse(request: Request, source: AntSource, info: FileInfo, isPage: boolean): Promise<Response> {
   const address = addressOf(source);
-  const text = latin1Text(await readWhole(source, info.size));
+  const text = latin1Text(await readWhole(source, info));
   let rewritten = isPage ? rewriteSitePage(text, address) : rewriteSiteStylesheet(text, address);
   // A page opened in a tab says when it has scripts that are not running; a
   // page in a frame is part of another page, which is told for itself.
@@ -282,11 +289,11 @@ async function siteTextResponse(request: Request, source: AntSource, info: FileI
   return new Response(request.method === "HEAD" ? null : body, { status: 200, headers });
 }
 
-async function readWhole(source: AntSource, size: number): Promise<Uint8Array> {
+async function readWhole(source: AntSource, { size, networkId }: FileInfo): Promise<Uint8Array> {
   const bytes = new Uint8Array(size);
   for (let offset = 0; offset < size; offset += STREAM_BLOCK_BYTES) {
     const length = Math.min(STREAM_BLOCK_BYTES, size - offset);
-    bytes.set(await withTimeout(askHost({ type: "read", source, start: offset, length }), BLOCK_TIMEOUT_MS), offset);
+    bytes.set(await waitForRead(askHost({ type: "read", source, networkId, start: offset, length }), BLOCK_TIMEOUT_MS), offset);
   }
   return bytes;
 }
@@ -313,9 +320,17 @@ function baseType(contentType: string): string {
   return contentType.split(";", 1)[0]!.trim().toLowerCase();
 }
 
-function rangeStream(source: AntSource, start: number, end: number, background: boolean): ReadableStream<Uint8Array> {
+export function rangeStream(
+  source: AntSource,
+  start: number,
+  end: number,
+  { background, media, signal, page, networkId }: {
+    background: boolean; media: boolean; signal?: AbortSignal; page?: string; networkId: string;
+  },
+): ReadableStream<Uint8Array> {
   let offset = start;
-  let cancelled = false;
+  const stream = new AbortController();
+  const active = signal ? AbortSignal.any([signal, stream.signal]) : stream.signal;
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
@@ -324,38 +339,31 @@ function rangeStream(source: AntSource, start: number, end: number, background: 
           return;
         }
         const length = Math.min(STREAM_BLOCK_BYTES, end - offset + 1);
-        const bytes = await withTimeout(askHost({ type: "read", source, start: offset, length, background }), BLOCK_TIMEOUT_MS);
-        if (cancelled) return;
-        if (bytes.byteLength !== length) {
+        const bytes = await waitForRead(
+          askHost({ type: "read", source, networkId, start: offset, length, background, media, ...(page ? { page } : {}) }, active),
+          BLOCK_TIMEOUT_MS,
+          active,
+        ).catch((error: unknown) => {
+          stream.abort(error);
+          throw error;
+        });
+        active.throwIfAborted();
+        // A media pull can stop at a chunk boundary. Never advance past bytes
+        // still owed to this response, or loop on a reader that made no progress.
+        if (bytes.byteLength === 0 || bytes.byteLength > length || (!media && bytes.byteLength !== length)) {
           throw new Error(`Read ${bytes.byteLength} bytes at ${offset}, expected ${length}`);
         }
         controller.enqueue(bytes);
-        offset += length;
+        offset += bytes.byteLength;
         if (offset > end) controller.close();
       },
       cancel() {
-        cancelled = true;
+        stream.abort();
       },
     },
     // Pull one block at a time; the player's own buffering decides how far ahead to read.
     { highWaterMark: 1 },
   );
-}
-
-function withTimeout<Value>(promise: Promise<Value>, milliseconds: number): Promise<Value> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Timed out waiting for Autonomi data")), milliseconds);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
 }
 
 function textResponse(status: number, body: string, inSite = false): Response {

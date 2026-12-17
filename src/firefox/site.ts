@@ -29,7 +29,7 @@ export function siteSource(address: string, path: string, value: string): AntSou
 
 /** Static sites have no HTTP server in Firefox. Keep the HTML in a scriptless
  * frame, and supply local images, media, stylesheets and fonts as blobs. */
-export async function staticPage(address: string, path: string, blob: Blob): Promise<HTMLIFrameElement> {
+export async function staticPage(address: string, path: string, blob: Blob, networkId: string): Promise<HTMLIFrameElement> {
   const { maxPageResourceBytes } = await loadSettings();
   const assets = new Map<string, Promise<string>>();
   const frame = document.createElement("iframe");
@@ -79,11 +79,11 @@ export async function staticPage(address: string, path: string, blob: Blob): Pro
   }
 
   async function load(source: AntSource, kind: AssetKind): Promise<string> {
-    const info = await askBackground({ type: "open", source });
+    const info = await askBackground({ type: "open", source, playback: false, networkId });
     if (info.size > maxPageResourceBytes || (kind === "style" && info.size > MAX_REWRITTEN_PAGE_BYTES)) {
       throw new Error("Site resource exceeds the size limit");
     }
-    const data = await readBlob(source, info.size);
+    const data = await readBlob(source, info);
     const type = info.contentType.split(";", 1)[0]!.toLowerCase().trim();
     if (kind === "document") {
       if (!isTextual(type)) throw new Error("Only text documents can be embedded in static pages");

@@ -1,7 +1,7 @@
 import { openLink } from "../background/navigation.js";
 import { serveSiteRelay } from "../background/site-relay.js";
 import { AntHost } from "../offscreen/host.js";
-import { handleHostRequest } from "../offscreen/requests.js";
+import { createHostHandler } from "../offscreen/requests.js";
 import { serveRequests } from "../shared/messaging.js";
 import type { BackgroundRequest, HostRequest, ResponseOf } from "../shared/protocol.js";
 import { loadSettings, onSettingsChanged } from "../shared/settings.js";
@@ -10,6 +10,7 @@ import { CONSENT_KEY, networkConsent } from "./consent.js";
 // A persistent background page has WebRTC and storage, so every tab can use
 // the same client directly. Apply saved network settings before the first read.
 let host: AntHost | undefined;
+let dispatch: ReturnType<typeof createHostHandler> | undefined;
 let ready = start();
 
 async function start(): Promise<void> {
@@ -21,6 +22,7 @@ async function start(): Promise<void> {
   const settings = await loadSettings();
   host = new AntHost();
   host.configure(settings);
+  dispatch = createHostHandler(host);
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -31,6 +33,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   } else {
     // Tear down the entire persistent WebRTC context, including pending connects.
     host = undefined;
+    dispatch = undefined;
     location.reload();
   }
 });
@@ -43,8 +46,8 @@ onSettingsChanged((settings, previous) => {
 
 async function askHost<Request extends HostRequest>(request: Request): Promise<ResponseOf<Request>> {
   await ready;
-  if (!host) throw new Error("Open Network access in the Autonomi toolbar menu to allow connections.");
-  return handleHostRequest(host, request);
+  if (!dispatch) throw new Error("Open Network access in the Autonomi toolbar menu to allow connections.");
+  return dispatch(request);
 }
 
 serveSiteRelay(askHost);

@@ -1,3 +1,5 @@
+import { checkBootstrap, isTransientConnectionError } from "../shared/connection.js";
+import { loadSettings } from "../shared/settings.js";
 import { showFirefoxFile } from "../firefox/viewer.js";
 import { formatBytes } from "../shared/format.js";
 import { ANT_LINK_PREFIX } from "../shared/constants.js";
@@ -29,7 +31,16 @@ const elements = {
 };
 
 elements.version.textContent = chrome.runtime.getManifest().version;
-watchNetworkStatus(byId("status"), byId("status-text"), { intervalMs: STATUS_POLL_MS, whileVisible: true });
+let retryWhenConnected: (() => void) | undefined;
+watchNetworkStatus(byId("status"), byId("status-text"), {
+  intervalMs: STATUS_POLL_MS,
+  whileVisible: true,
+  onConnected() {
+    const retry = retryWhenConnected;
+    retryWhenConnected = undefined;
+    retry?.();
+  },
+});
 
 // The settings open in the extension's own popup. A page that frames this one
 // gets no button for it.
@@ -48,7 +59,7 @@ window.addEventListener("hashchange", () => location.reload());
 
 void show(parseViewerHash(location.hash));
 
-async function show(source: AntSource | undefined): Promise<void> {
+async function show(source: AntSource | undefined, retryBootstrap?: string): Promise<void> {
   if (!source) {
     if (isRetiredManifestLink(location.hash.slice(1))) {
       showError(new Error("Links that start with ant://manifest/ are no longer opened. Remove “manifest/” from the link and open it again."));
@@ -65,23 +76,40 @@ async function show(source: AntSource | undefined): Promise<void> {
     location.replace(sitePath(site.address, site.path));
     return;
   }
+  const hash = location.hash;
+  let bootstrap: string | undefined;
   try {
     if (FIREFOX) byId("opening").hidden = false;
+    bootstrap = (await loadSettings()).bootstrapMultiaddr;
+    if (location.hash !== hash) return;
+    checkBootstrap(retryBootstrap, bootstrap);
     const download = FIREFOX && new URLSearchParams(location.search).get("download") === "1";
     if (!site && !download && source.entry === undefined) {
       // Both inline manifests and manifests stored at an address can list files.
-      const description = await askBackground({ type: "describe", link: source.link, stored: true });
+      const description = await askBackground({
+        type: "describe", link: source.link, stored: true, expectedBootstrap: bootstrap,
+      });
+      // Settings may change while a successful reply is in transit.
+      checkBootstrap(bootstrap, (await loadSettings()).bootstrapMultiaddr);
+      if (location.hash !== hash) return;
       if (description.kind === "manifest" && description.entries.length !== 1) {
         showManifest(source, description);
         setState("manifest");
         return;
       }
     }
-    if (FIREFOX) await showFirefoxFile(source, download);
+    if (FIREFOX) await showFirefoxFile(source, download, bootstrap);
     else location.replace(streamPath(source));
   } catch (error) {
     if (FIREFOX) byId("file").hidden = true;
     showError(error);
+    if (retryBootstrap === undefined && bootstrap !== undefined && isTransientConnectionError(error)) {
+      retryWhenConnected = () => {
+        if (location.hash !== hash) return;
+        elements.error.hidden = true;
+        void show(source, bootstrap);
+      };
+    }
   } finally {
     if (FIREFOX) byId("opening").hidden = true;
   }
