@@ -427,18 +427,24 @@ node scripts/sdk-ranges.mjs # Compare concurrent and sequential reads without th
 npm run package    # Build a versioned store ZIP (requires zip and unzip)
 ```
 
-### Testing the local playback SDK
+### Testing the playback SDK
 
-The locked SDK (0.1.5) falls back to exact reads. To exercise
-`readMediaBlock` before the new SDK is published, build a tarball from the
-playback SDK checkout and install it locally. Run this from the extension
-checkout with `ANT_BROWSER_SDK_DIR` pointing to that SDK checkout.
+While the release lockfile selects SDK 0.1.5, pull requests build two
+Chromium packages. The `chromium-extension` artifact uses the published SDK
+and exact reads. The `chromium-extension-playback-preview` artifact uses the
+[pinned SDK build](https://github.com/WithAutonomi/ant-browser-sdk/commit/6d10d3fb040d9843a803b6547db34382f6824bde)
+with [ant-client main](https://gitlab.com/autonomi/ant-client/-/commit/9ea790100a2d700fca7c38d1f006d13af3935a62).
+The preview job verifies WASM provenance and checks the binary and licence
+notices inside the ZIP. Tag builds use only the release lockfile.
+
+To reproduce the preview locally, point `ANT_BROWSER_SDK_DIR` at a checkout
+of the pinned SDK commit. From the extension directory, run
 
 ```bash
 bundle=$(mktemp -d)
-(cd "${ANT_BROWSER_SDK_DIR:?}" && npm ci && npm run check && npm pack --ignore-scripts --pack-destination "$bundle")
+(cd "${ANT_BROWSER_SDK_DIR:?}" && npm ci && npm run verify:wasm && npm run build && npm pack --ignore-scripts --pack-destination "$bundle")
 npm ci
-npm install --no-save --package-lock=false "$bundle"/withautonomi-ant-browser-sdk-*.tgz
+npm install --no-save --ignore-scripts "$bundle"/withautonomi-ant-browser-sdk-*.tgz
 npm run check
 npm run package
 ```

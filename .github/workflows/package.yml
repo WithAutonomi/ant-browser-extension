@@ -31,3 +31,46 @@ jobs:
           name: chromium-extension
           path: autonomi-*.zip
           if-no-files-found: error
+
+  # Remove this preview once the playback SDK is available on npm.
+  playback-preview:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: extension
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: WithAutonomi/ant-browser-sdk
+          ref: 6d10d3fb040d9843a803b6547db34382f6824bde # SDK PR 15, ant-client main 9ea7901
+          path: sdk
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Verify and pack the playback SDK
+        working-directory: sdk
+        run: |
+          npm ci
+          npm run verify:wasm
+          npm run build
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+      - name: Test and package the playback preview
+        working-directory: extension
+        run: |
+          npm ci
+          npm install --no-save --ignore-scripts "$RUNNER_TEMP"/withautonomi-ant-browser-sdk-*.tgz
+          npm run typecheck
+          npm test
+          npm run package
+          mv autonomi-*.zip autonomi-playback-preview.zip
+          for file in ant_core_bg.wasm THIRD-PARTY-NOTICES.txt RUST-STD-COPYRIGHT.html; do
+            unzip -p autonomi-playback-preview.zip "wasm/$file" | cmp - "../sdk/dist/wasm/$file"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chromium-extension-playback-preview
+          path: extension/autonomi-playback-preview.zip
+          if-no-files-found: error
