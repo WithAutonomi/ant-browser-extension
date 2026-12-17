@@ -46,16 +46,18 @@ against the SDK metadata and require a clean Rust source revision.
 
 ### Rebuild the binary from Rust
 
-The following commands reproduce the SDK 0.1.5 binary directly with Rust
-1.99.0 and wasm-pack 0.15.0. Use a shell with Git, rustup and a native build
-toolchain. Start in the extension directory after `npm ci`. The client revision
-and tool versions come from the installed SDK, so no moving branch is involved.
+Use a shell with Git, rustup and a native build toolchain. Start in the
+extension directory after `npm ci`. The installed SDK records the Rust client
+repository, revision, tool versions and Cargo features. SDK 0.2.0 requires
+both `browser-wasm` and `browser-staged-records` to reproduce its binary.
 
 ```sh
 set -eu
 wasm="$PWD/node_modules/@withautonomi/ant-browser-sdk/dist/wasm"
 metadata() { node -p "require(process.argv[1])[process.argv[2]]" "$wasm/source.json" "$1"; }
+repository=$(metadata repository)
 revision=$(metadata revision)
+features=$(node -p "require(process.argv[1]).features.join(',')" "$wasm/source.json")
 export RUSTUP_TOOLCHAIN=$(metadata rustc | cut -d' ' -f2)
 pack_version=$(metadata wasmPack | cut -d' ' -f2)
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
@@ -63,17 +65,17 @@ cargo install wasm-pack --version "=$pack_version" --locked
 work=$(mktemp -d)
 git init -q "$work/ant-client"
 cd "$work/ant-client"
-git fetch --depth 1 https://github.com/WithAutonomi/ant-client.git "$revision"
+git fetch --depth 1 --no-tags "$repository.git" "$revision"
 git checkout -q --detach FETCH_HEAD
 echo "$(metadata cargoLockSha256)  Cargo.lock" | sha256sum -c -
 wasm-pack build --target web --out-dir "$work/rebuilt" --release ant-core \
-  --no-default-features --features browser-wasm --locked
+  --no-default-features --features "$features" --locked
 echo "$(metadata wasmSha256)  $work/rebuilt/ant_core_bg.wasm" | sha256sum -c -
 cmp "$work/rebuilt/ant_core_bg.wasm" "$wasm/ant_core_bg.wasm"
 ```
 
-The [SDK maintainer workflow](https://github.com/WithAutonomi/ant-browser-sdk#maintainer-workflow)
+The [SDK maintainer workflow](https://github.com/WithAutonomi/ant-browser-sdk/tree/v0.2.0#maintainer-workflow)
 also regenerates the third-party notices. Run `ANT_CLIENT_REF="$revision" npm run sync:wasm`
-in the matching SDK tag (currently `v0.1.5`) with Python 3.11+ and the Rust
+in a checkout of the matching SDK tag with Python 3.11+ and the Rust
 documentation component installed. Notice generation uses the GitHub API and
 can hit its rate limit. The binary-only procedure above works independently.
