@@ -1,6 +1,6 @@
-# Autonomi `ant://` support for Chromium
+# Autonomi `ant://` support for Chromium and Firefox
 
-A Chromium extension (Chrome, Edge, Brave, and other Chromium browsers) that
+A desktop extension for Firefox, Chrome, Edge, Brave and other Chromium browsers that
 reads files straight from Autonomi storage nodes over WebRTC. There is no
 gateway, bridge, local daemon, or web app in between. It is built on
 [`@withautonomi/ant-browser-sdk`](https://www.npmjs.com/package/@withautonomi/ant-browser-sdk),
@@ -11,6 +11,8 @@ it fetches.
   `ant` keyword (`ant`, space, then the address). The file opens as any other
   file would: images, video, audio, PDFs, and text in the browser's own viewer
   and player; anything else as a download.
+- **File lists** — Search by name or path, then click a file to open it or its
+  download icon to save it.
 - **Websites:** an address that holds a manifest with an `index.html` at its
   top opens as the site, with its pages, stylesheets, fonts, images and media
   served from the network. A site's scripts run in a sandbox, on an address
@@ -26,16 +28,43 @@ it fetches.
 
 ## Install
 
-Requires Chrome or another Chromium browser, version 148 or newer, and
-Node.js 20.19 or newer to build.
+Use Node.js 20.19 or newer and run `npm ci` once. The two builds can coexist.
 
-```bash
-npm ci
-npm run build
-```
+| Browser | Build | Load locally |
+| --- | --- | --- |
+| Chromium 148+ | `npm run build` | Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select `dist/`. |
+| Firefox desktop 128+ | `npm run build:firefox` | Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on** and select `dist-firefox/manifest.json`. |
 
-Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**,
-and select the `dist/` folder.
+Firefox removes [temporary add-ons](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+on restart. The Firefox ZIP is unsigned. Standard Firefox requires
+[Mozilla signing](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/)
+for a permanent installation.
+
+In either browser, type `ant`, press Space, then paste an address or an
+`ant://` link. This shortcut works even when the browser treats an unknown
+scheme as an external protocol or uses an unsupported search provider.
+
+### Firefox differences
+
+Firefox 128–139 opens a **Network access** tab on first use or upgrade from
+the daemon extension. Choose **Allow** to load content or **Decline** to
+stay offline. You can change this choice from the toolbar. Firefox 140+
+uses [Firefox’s built-in consent prompt](https://extensionworkshop.com/documentation/develop/firefox-builtin-data-consent/).
+An earlier refusal still applies after you update Firefox.
+
+Firefox opens files in `viewer.html`. The viewer shows progress as it reads
+verified blocks. Playback, seeking and saving become available once the whole
+file has loaded. Large files can take time and need space for the full file.
+Embedded videos use the page's own player and follow the same **Page file
+limit** as audio and images (256 MB by default). Direct links are independent
+of that limit.
+
+Static sites open in a scriptless frame. The viewer resolves links, images,
+media, external stylesheets and their local `url()` references against the
+site. The page file limit applies to these assets. Pages larger than 4 MiB
+open as text. Use **Open in sandbox** for a site that needs scripts or full
+web server behavior. The same script settings and site domain apply in both
+browsers.
 
 ## Upgrading from 0.2.2
 
@@ -49,7 +78,8 @@ The client detects content types and download names itself. It ignores
 legacy MIME and filename hints. Use `ant://` and standard HTML attributes
 for new pages.
 
-See the [privacy policy](PRIVACY.md) and [store release guide](store/README.md).
+See the [privacy policy](PRIVACY.md), [reproducible build instructions](BUILD.md)
+and [store release guide](store/README.md).
 
 ## Example site
 
@@ -57,8 +87,8 @@ See the [privacy policy](PRIVACY.md) and [store release guide](store/README.md).
 Autonomi brand: an ordinary static page with no scripts, whose video, photo,
 audio, document, and download links are all `ant://` links to files on
 mainnet, the same files and manifests as try.autonomi.com's demo. Its video
-streams with seeking. It styles its loading placeholders, and its "extension
-active" status, with `data-ant-state` alone.
+streams on Chromium and loads before playback on Firefox. The page styles
+its loading placeholders and "extension active" status with `data-ant-state` alone.
 
 Each of its links carries a manifest (`ant://<base64 manifest>`), which holds
 the file's DataMap and name. A plain `ant://<address>` first has to look up
@@ -70,8 +100,8 @@ npm run dev -- --example   # build, open a browser with the extension, and load 
 npm run example            # or only serve it at http://127.0.0.1:8080 (PORT to change)
 ```
 
-Open it over HTTP rather than as a file: content scripts run on `file://` pages
-only after **Allow access to file URLs** is turned on for the extension.
+Open it over HTTP. Chromium runs content scripts on `file://` pages only
+after **Allow access to file URLs** is turned on for the extension.
 
 ## Websites
 
@@ -100,7 +130,7 @@ and `ant://<address>/<path>` is the file the manifest lists under that path.
 Each one opens as a file, so an HTML file among them is shown as text. A
 manifest of exactly one file opens as that file.
 
-Opening `ant://<address>` then shows the site at
+On Chromium, opening `ant://<address>` then shows the site at
 `chrome-extension://<id>/ant/<address>/`, and each page at its own path below
 it, so links between pages work as they do on any web server:
 
@@ -216,6 +246,15 @@ read the file, as with the `.datamap` file itself.
 
 ## How it works
 
+The browsers share the SDK, WebAssembly, network host, message protocol,
+settings and manifest reader. Firefox uses a persistent Manifest V2
+background page to host the WebRTC client, which keeps **Stay connected**
+working between requests. The browser's structured clone messaging carries
+the verified bytes to the viewer and content scripts. Firefox uses its own
+`moz-extension://` viewer URL for clicks, the address bar and search redirects.
+
+Chromium uses Manifest V3 and splits the same work between two contexts.
+
 ```
  address bar ──► search redirect / omnibox ──► chrome-extension://<id>/ant/…
                                                    │ the file, shown or downloaded
@@ -298,7 +337,7 @@ read the file, as with the `.datamap` file itself.
   (`img-src`, `media-src`, ...), as for any client-generated media.
 - `<iframe src="ant://…">` gets a `sandbox` attribute if it has none, because a
   `blob:` URL would otherwise give network content your page's origin.
-- `<video src="ant://…">`, or a `<video>` whose `<source>` is an `ant://` link,
+- On Chromium, `<video src="ant://…">`, or a `<video>` whose `<source>` is an `ant://` link,
   streams with seeking, like a video on try.autonomi.com, at any size. A web
   page cannot stream from an extension (Chrome passes only the extension's own
   pages to its service worker), so the extension plays the video in a frame of
@@ -310,9 +349,9 @@ read the file, as with the `.datamap` file itself.
   `video` element does not reach it. The `<video>` stays in the page, hidden,
   so references to it still work, but it does not play; scripts that control
   playback do not reach the frame.
-- Other page resources, `<audio>` included, are fetched whole, up to a limit
-  set in the popup (256 MB by default). Larger files fail with
-  `data-ant-error`; link to them instead, and they stream when opened.
+- Other page resources, including `<audio>` and all Firefox embeds, load whole
+  up to the limit set in the popup (256 MB by default). Larger files fail
+  with `data-ant-error`. Use a direct link for those files.
 - Text in an `<iframe>`, such as Markdown, is shown as plain text; HTML
   renders in the frame's sandbox.
 - Scripts (`<script src="ant://…">`), CSS `url(ant://…)`, and `fetch("ant://…")`
@@ -372,11 +411,16 @@ read the file, as with the `.datamap` file itself.
 - Settings can point the extension at a custom network through one bootstrap
   multiaddress. Use only an address from a source you trust: it pins the node's
   certificate and identity.
-- `viewer.html` and `/ant/*` are web-accessible, so the search redirect and
-  links on pages can open them.
+- Both browsers expose `viewer.html` so web links and search redirects work.
+  Chromium also exposes `player.html` and `/ant/*`. Firefox shows individual
+  active documents as plain text. Its static site frame blocks scripts, forms,
+  and remote subresources. The viewer supplies verified assets as blob URLs.
 - Permissions: `<all_urls>` for the content script and the search redirect,
-  `offscreen` for the network host, `storage` for settings, and
-  `declarativeNetRequestWithHostAccess` for the redirect.
+  `storage` for settings, and `declarativeNetRequestWithHostAccess` for the
+  redirect. Only Chromium needs `offscreen` for the network host. Firefox
+  declares `browsingActivity` because network peers see requested record IDs
+  and the optional sandbox domain sees site addresses and initial paths.
+  See [Privacy](PRIVACY.md).
 
 ## Limitations
 
@@ -384,16 +428,15 @@ read the file, as with the `.datamap` file itself.
   suggestion service before you press Enter. The page request itself is
   redirected before it is sent. Use the `ant` keyword to avoid suggestions.
 - Page `<audio>` elements receive the whole file before playback, within the
-  size limit. Page videos stream in a player frame, which page scripts cannot
+  size limit. On Chromium, videos stream in a player frame, which page scripts cannot
   control.
 - Sites whose Content Security Policy blocks `blob:` URLs cannot show
   `ant://` resources.
-- The address bar shows the file's `chrome-extension://<id>/ant/…` URL, not
-  the `ant://` link that opened it.
+- The address bar shows the extension URL after opening an `ant://` link.
 - A file opened by its address has no name, so the SDK names it
   `public-file-<address>.bin`; downloads replace `.bin` with the extension of
   the detected type. A link that carries a manifest gives the real name.
-- Websites shown inside the extension run no script. Site pages larger than
+- Websites shown inside the extension run no script. On Chromium, pages larger than
   4 MiB are served without rewriting, so their root-relative and `ant://`
   links do not work and they get no notice about their scripts.
 - On a site domain, a file stays open only while it is read, so a video that
@@ -406,18 +449,37 @@ read the file, as with the `.datamap` file itself.
 ## Development
 
 ```bash
-npm run dev        # Build, watch, and open a browser that reloads the extension on every change
-npm run build      # Bundle into dist/
+npm run dev        # Build, watch, and reload the extension in Chromium
+npm run build      # Bundle Chromium into dist/
+npm run build:firefox # Bundle Firefox into dist-firefox/
+npm run build:all  # Build both release directories without source maps
+npm run clean      # Remove generated build directories
+npm run size       # Check both builds against the bundle size limits
+npm run lint       # Check the extension TypeScript with Oxlint
+npm run watch:firefox # Rebuild Firefox on change, then use Reload in about:debugging
 npm run watch      # Rebuild on change only; reload the extension yourself
 npm run typecheck  # Pages (DOM) and the service worker (WebWorker)
 npm test           # Unit tests
-npm run check      # Typecheck, unit tests, and build
-npm run e2e        # Build, simulate an upgrade, then test against mainnet
+npm run check      # Lint, typecheck, unit tests, both browser builds and size checks
+npm run test:ui    # Build and test the popup and file list in Chromium with local data
+npm run test:firefox # Test clicks, file lists, settings and redirects in Firefox (Node 22+)
+npm run test:firefox -- --legacy # Use Marionette to install on Firefox 128 and test consent
+npm run test:firefox -- --live # Also check a mainnet embed, download and preview
+npm run test:firefox -- --sandbox # Test the published static site and script sandbox
+npm run e2e        # Run Chromium UI checks, simulate an upgrade, then test against mainnet
 npm run e2e:sandbox # Check the published example site on autonomi-sandbox.com
-npm run package    # Build a versioned store ZIP (requires zip and unzip)
+npm run package    # Build autonomi-<version>.zip (requires zip and unzip)
+npm run package:firefox # Build autonomi-<version>-firefox.zip
 ```
 
-`npm run dev` opens a browser with the extension loaded and the link form in
+The Firefox test starts desktop Firefox with a disposable profile and installs
+the unpacked add-on through WebDriver BiDi. Set `FIREFOX_PATH` to the Firefox
+executable if it is outside `/Applications/Firefox.app` on macOS or absent
+from `PATH` elsewhere. The test allows WebDriver to inspect extension pages
+only in this process. The default checks use local fixtures, though the
+extension still connects to mainnet at startup.
+
+`npm run dev` opens a browser with the extension loaded and the welcome page in
 the first tab; `npm run dev -- ant://<address>` opens that file instead. After each
 change to `src/` or `static/` it rebuilds, reloads the extension, reopens the
 extension's tabs (Chrome closes them on reload), and refreshes open web pages so
@@ -435,7 +497,8 @@ another small public image, and `HEADED=1` to watch.
 ```
 src/
   background/  service worker: offscreen lifecycle, request relay, /ant/ range responses, omnibox, redirect rule
-  offscreen/   the network host: one AutonomiClient, reader cache, type detection
+  firefox/     Firefox background page, file previews, downloads and static websites
+  offscreen/   shared network host and Chromium offscreen entry point
   content/     page resources and link clicks
   viewer/      the welcome page, manifest file lists, and link errors
   popup/       network status and settings

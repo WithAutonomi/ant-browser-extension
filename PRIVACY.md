@@ -14,6 +14,8 @@ With **Load in web pages** enabled, a page can trigger network requests for embe
 
 The extension connects directly to bootstrap and storage nodes using WebRTC. Peers can see your network IP address, connection timing and the record identifiers they receive. These identifiers may reveal which public files you access. The extension requests records to find, verify and assemble files. Node operators control any logs they keep. A custom network uses the bootstrap address you supply.
 
+On Firefox desktop 128–139, Autonomi asks before connecting and saves your choice in local extension storage. If you decline or close the prompt, it stays offline. Use **Network access** in the toolbar to allow or revoke access. Firefox 140 and later provides its own permission prompt. An earlier refusal remains in effect when you upgrade Firefox.
+
 **Stay connected** is on by default. Connections can start when your browser starts or the extension loads, including after an update. Turn it off to connect on demand and disconnect after ten idle minutes.
 
 ## Websites with scripts

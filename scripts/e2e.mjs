@@ -118,7 +118,7 @@ try {
     const manifest = await context.newPage();
     await manifest.goto(`${origin}/ant/${encodeURIComponent(manifestLink.slice("ant://".length))}`);
     await manifest.waitForSelector("body[data-state=manifest], body[data-state=error]", { timeout: 30_000 });
-    const entries = await manifest.$$eval("#entry-list a", (anchors) => anchors.map((anchor) => anchor.textContent));
+    const entries = await manifest.$$eval("#entry-list .file-link", (anchors) => anchors.map((anchor) => anchor.textContent.trim()));
     return [entries.length === 2, entries.join(", ") || (await manifest.textContent("#error-message"))];
   });
 

@@ -2,7 +2,7 @@
   "name": "ant-browser-extension",
   "version": "0.3.0",
   "private": true,
-  "description": "Chromium extension that adds native ant:// support for the Autonomi Network, with no bridge, daemon, or gateway.",
+  "description": "Chromium and Firefox extension that adds native ant:// support for the Autonomi Network, with no bridge, daemon, or gateway.",
   "type": "module",
   "license": "MIT OR Apache-2.0",
   "engines": {
@@ -10,15 +10,24 @@
   },
   "scripts": {
     "build": "node ./scripts/build.mjs",
+    "build:firefox": "node ./scripts/build.mjs --firefox",
+    "build:all": "node ./scripts/build.mjs --release && node ./scripts/build.mjs --release --firefox",
+    "clean": "node ./scripts/build.mjs --clean",
     "dev": "node ./scripts/dev.mjs",
     "example": "node ./scripts/serve.mjs",
     "icons": "node ./scripts/icons.mjs",
     "watch": "node ./scripts/build.mjs --watch",
+    "watch:firefox": "node ./scripts/build.mjs --watch --firefox",
+    "lint": "oxlint --deny-warnings -D no-eval -D no-implied-eval -D no-new-func src",
+    "size": "node ./scripts/check-bundle-size.mjs",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
     "test": "vitest run",
-    "check": "npm run typecheck && npm test && npm run build",
-    "e2e": "npm run build && node ./scripts/upgrade.mjs && node ./scripts/e2e.mjs",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build:all && npm run size",
+    "test:ui": "npm run build && node ./scripts/ui.mjs",
+    "test:firefox": "npm run build:firefox && node ./scripts/firefox.mjs",
+    "e2e": "npm run test:ui && node ./scripts/upgrade.mjs && node ./scripts/e2e.mjs",
     "package": "node ./scripts/package.mjs",
+    "package:firefox": "node ./scripts/package.mjs --firefox",
     "e2e:sandbox": "npm run build && node ./scripts/sandbox.mjs"
   },
   "dependencies": {
@@ -27,6 +36,7 @@
   "devDependencies": {
     "@types/chrome": "^0.3.10",
     "esbuild": "^0.28.2",
+    "oxlint": "^1.98.0",
     "playwright-core": "^1.65.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

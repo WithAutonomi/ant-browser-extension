@@ -1,4 +1,6 @@
 import { ANT_LINK_PREFIX, BLOCK_TIMEOUT_MS } from "../shared/constants.js";
+import { viewerPath } from "../shared/link.js";
+import type { HostRequest, ResponseOf } from "../shared/protocol.js";
 import { serializeError } from "../shared/messaging.js";
 import { activeSiteDomain, loadSettings, siteDomainOf, type Settings } from "../shared/settings.js";
 import { sitePath } from "../shared/site.js";
@@ -13,7 +15,8 @@ import {
   type SiteRelayAnswer,
   type SiteRelayRequest,
 } from "../shared/site-domain.js";
-import { askHost } from "./offscreen.js";
+
+type AskHost = <Request extends HostRequest>(request: Request) => Promise<ResponseOf<Request>>;
 
 /**
  * Websites that run their scripts live on their own subdomain of the site
@@ -53,11 +56,13 @@ export function sandboxUrlOf(settings: Settings, address: string, pageUrl: strin
  * is for is taken from that page's origin, never from the request: a site can
  * ask only for its own files.
  */
-export function serveSiteRelay(): void {
+export function serveSiteRelay(askHost: AskHost): void {
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== SITE_RELAY_PORT) return;
+    // Firefox gives us the sender's URL without Chrome's separate origin field.
+    const origin = FIREFOX && port.sender?.url ? new URL(port.sender.url).origin : port.sender?.origin;
     port.onMessage.addListener((request: SiteRelayRequest) => {
-      void answer(port.sender?.origin, request)
+      void answer(askHost, origin, request)
         .then(
           (value): SiteRelayAnswer => ({ id: request.id, ok: true, value }),
           (error: unknown): SiteRelayAnswer => ({ id: request.id, ok: false, message: serializeError(error).message }),
@@ -73,7 +78,7 @@ export function serveSiteRelay(): void {
   });
 }
 
-async function answer(origin: string | undefined, request: SiteRelayRequest): Promise<SiteOpened | Uint8Array> {
+async function answer(askHost: AskHost, origin: string | undefined, request: SiteRelayRequest): Promise<SiteOpened | Uint8Array> {
   const settings = await loadSettings();
   // The domain is matched even while scripts are off, so a site opened
   // earlier is sent back to its static pages.
@@ -82,29 +87,33 @@ async function answer(origin: string | undefined, request: SiteRelayRequest): Pr
   if (address === undefined) throw new Error("This page is not a website on the extension's site domain");
   if (request.type === "open") {
     if (request.version !== SITE_RELAY_VERSION) throw new Error("The site domain's worker and this extension are different versions");
-    return open(address, request.path, settings.siteScripts);
+    return open(askHost, address, request.path, settings.siteScripts);
   }
   if (request.type === "read") {
     // Off means off for a page that was already open, too: no more of the site goes to the sandbox.
     if (!settings.siteScripts) throw new Error("Website scripts are switched off");
-    return read(address, request);
+    return read(askHost, address, request);
   }
   throw new Error("Unknown request");
 }
 
-async function open(address: string, path: string, scriptsOn: boolean): Promise<SiteOpened> {
+async function open(askHost: AskHost, address: string, path: string, scriptsOn: boolean): Promise<SiteOpened> {
   if (typeof path !== "string") throw new Error("A path is text");
   const link = ANT_LINK_PREFIX + address;
-  if (!scriptsOn) return { kind: "leave", url: chrome.runtime.getURL(sitePath(address, path)) };
+  const leave = (path: string): SiteOpened => ({
+    kind: "leave",
+    url: chrome.runtime.getURL(FIREFOX ? viewerPath({ link: `${link}/${path}` }) : sitePath(address, path)),
+  });
+  if (!scriptsOn) return leave(path);
   const resolution = await askHost({ type: "site", link, path });
   switch (resolution.kind) {
     case "not-site":
       // The address is a file; the extension shows it as one.
-      return { kind: "leave", url: chrome.runtime.getURL(sitePath(address, "")) };
+      return leave("");
     case "files":
     case "file":
       // A manifest that is not a website: the extension lists its files and shows each as a file.
-      return { kind: "leave", url: chrome.runtime.getURL(sitePath(address, path)) };
+      return leave(path);
     case "missing":
       return { kind: "missing" };
     case "redirect":
@@ -116,7 +125,7 @@ async function open(address: string, path: string, scriptsOn: boolean): Promise<
   }
 }
 
-async function read(address: string, request: Extract<SiteRelayRequest, { type: "read" }>): Promise<Uint8Array> {
+async function read(askHost: AskHost, address: string, request: Extract<SiteRelayRequest, { type: "read" }>): Promise<Uint8Array> {
   const { entry, start, length } = request;
   if (typeof entry !== "string" || !Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length <= 0 || length > SITE_READ_BYTES) {
     throw new Error("Not a valid read");
