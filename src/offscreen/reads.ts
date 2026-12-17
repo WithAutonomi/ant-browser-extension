@@ -74,8 +74,8 @@ export class FileReads {
     const key = `${media ? "media:" : ""}${start}+${length}`;
     const managed = !!this.#reader.primePlayback;
     const existing = this.#pending.get(key);
-    // A second download must join before scheduler admission, even after
-    // dispatch. Only a foreground caller can join an active SDK read directly.
+    // Downloads join before scheduler admission. A foreground caller can
+    // join an active SDK read directly with its own deadline.
     if (existing && (scheduler || !managed || existing.queued)) {
       // A player joining a queued download should not wait for a bulk slot.
       if (!scheduler) existing.promote();
@@ -111,7 +111,9 @@ export class FileReads {
       })
       .finally(() => { waiting = undefined; });
     const entry = { wait, promote: () => scheduler?.promote(run), queued: !!scheduler };
-    if (scheduler || !managed) this.#pending.set(key, entry);
+    // A download can arrive after a foreground read. Keep the newest
+    // exact waiter available even if an earlier SDK waiter times out.
+    if (!media || !managed) this.#pending.set(key, entry);
     return wait();
   }
 

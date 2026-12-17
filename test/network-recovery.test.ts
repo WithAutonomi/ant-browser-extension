@@ -422,6 +422,47 @@ describe("reader eviction", () => {
 });
 
 describe("playback SDK lifecycle", () => {
+  it("lets a download join a foreground exact read while every bulk slot is busy", async () => {
+    const scheduler = new ReadScheduler(1, 100);
+    let release!: () => void;
+    const busy = scheduler.run(1, () => new Promise<void>((done) => { release = done; }));
+    await Promise.resolve();
+    const read = vi.fn(async () => Uint8Array.of(7));
+    const ranges = new FileReads({ size: 20, primePlayback: vi.fn(), read } as unknown as PublicFileReader);
+    const foreground = ranges.read(0, 1);
+    const download = ranges.read(0, 1, scheduler);
+    expect(scheduler.waiting).toBe(0);
+    expect(await Promise.all([foreground, download])).toEqual([Uint8Array.of(7), Uint8Array.of(7)]);
+    expect(read).toHaveBeenCalledOnce();
+    const fresh = ranges.read(0, 1, scheduler);
+    expect(scheduler.waiting).toBe(1);
+    release();
+    await Promise.all([busy, fresh]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a newer foreground read joinable when the first SDK waiter times out", async () => {
+    let finish!: (bytes: Uint8Array) => void;
+    const read = vi.fn((_start, _length, { signal }) => new Promise<Uint8Array>((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+      finish = resolve;
+    }));
+    const ranges = new FileReads({ size: 20, primePlayback: vi.fn(), read } as unknown as PublicFileReader);
+    const first = expect(ranges.read(0, 1)).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(READ_LIMIT_MS - 1);
+    const second = ranges.read(0, 1);
+    await vi.advanceTimersByTimeAsync(1);
+    await first;
+    const scheduler = new ReadScheduler(1, 100);
+    const download = ranges.read(0, 1, scheduler);
+    expect(scheduler.active).toBe(0);
+    finish(Uint8Array.of(7));
+    expect(await Promise.all([second, download])).toEqual([Uint8Array.of(7), Uint8Array.of(7)]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("joins an active download before re-entering a saturated scheduler", async () => {
     const scheduler = new ReadScheduler(1, 100);
     let finish!: (bytes: Uint8Array) => void;
