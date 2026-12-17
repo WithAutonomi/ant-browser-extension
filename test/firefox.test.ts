@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readBlob } from "../src/firefox/blob.js";
+import { networkConsent } from "../src/firefox/consent.js";
 import { siteSource } from "../src/firefox/site.js";
 import { MAX_READ_BYTES } from "../src/shared/constants.js";
 import { parseViewerHash, viewerPath } from "../src/shared/link.js";
@@ -71,5 +72,25 @@ describe("Firefox file reads", () => {
     expect((await readBlob({ link }, 0)).size).toBe(0);
     expect(sendMessage).not.toHaveBeenCalled();
     await expect(readBlob({ link }, 2)).rejects.toThrow("Received 1 bytes at 0, expected 2");
+  });
+});
+
+describe("Firefox network consent", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [{}, undefined, "pending"],
+    [{}, "true", "pending"],
+    [{}, false, "declined"],
+    [{}, true, "accepted"],
+    [{ data_collection: ["browsingActivity"] }, undefined, "native"],
+    [{ data_collection: ["browsingActivity"] }, false, "declined"],
+    [{ data_collection: [] }, true, "blocked"],
+  ] as const)("checks browser permissions %j and stored choice %j", async (permissions, choice, expected) => {
+    vi.stubGlobal("chrome", {
+      permissions: { getAll: async () => permissions },
+      storage: { local: { get: async () => ({ firefoxNetworkConsent: choice }) } },
+    });
+    expect(await networkConsent()).toBe(expected);
   });
 });

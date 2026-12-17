@@ -1,3 +1,4 @@
+import { networkConsent } from "../firefox/consent.js";
 import { watchNetworkStatus } from "../pages/network-status.js";
 import { loadSettings, saveSettings, siteDomainOf, type Settings } from "../shared/settings.js";
 import { DEFAULT_SITE_DOMAIN, formatSiteDomain, parseSiteDomain } from "../shared/site-domain.js";
@@ -6,6 +7,18 @@ import { SITE_SCRIPTS_SETTINGS_ID } from "../shared/site-notice.js";
 // Settings are changed only in the extension's own popup, never in a frame a
 // page could cover or disguise.
 if (window !== window.top) throw new Error("Settings are not shown in a frame");
+
+if (FIREFOX) {
+  void networkConsent().then((consent) => {
+    if (consent === "native" || consent === "blocked") return;
+    const link = document.createElement("a");
+    link.id = "network-access";
+    link.href = "consent.html";
+    link.target = "_blank";
+    link.textContent = consent === "accepted" ? "Network access · Allowed" : "Network access · Off";
+    document.querySelector(".popup-body")!.prepend(link);
+  });
+}
 
 const MEGABYTE = 1024 * 1024;
 const STATUS_POLL_MS = 1000;

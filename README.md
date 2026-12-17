@@ -33,7 +33,7 @@ Use Node.js 20.19 or newer and run `npm ci` once. The two builds can coexist.
 | Browser | Build | Load locally |
 | --- | --- | --- |
 | Chromium 148+ | `npm run build` | Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select `dist/`. |
-| Firefox desktop 142+ | `npm run build:firefox` | Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on** and select `dist-firefox/manifest.json`. |
+| Firefox desktop 128+ | `npm run build:firefox` | Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on** and select `dist-firefox/manifest.json`. |
 
 Firefox removes [temporary add-ons](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 on restart. The Firefox ZIP is unsigned. Standard Firefox requires
@@ -45,6 +45,12 @@ In either browser, type `ant`, press Space, then paste an address or an
 scheme as an external protocol or uses an unsupported search provider.
 
 ### Firefox differences
+
+Firefox 128–139 opens a **Network access** tab on first use or upgrade from
+the daemon extension. Choose **Allow** to load content or **Decline** to
+stay offline. You can change this choice from the toolbar. Firefox 140+
+uses [Firefox’s built-in consent prompt](https://extensionworkshop.com/documentation/develop/firefox-builtin-data-consent/).
+An earlier refusal still applies after you update Firefox.
 
 Firefox opens files in `viewer.html`. The viewer shows progress as it reads
 verified blocks. Playback, seeking and saving become available once the whole
@@ -446,13 +452,18 @@ Chromium uses Manifest V3 and splits the same work between two contexts.
 npm run dev        # Build, watch, and reload the extension in Chromium
 npm run build      # Bundle Chromium into dist/
 npm run build:firefox # Bundle Firefox into dist-firefox/
-npm run watch -- --firefox # Rebuild Firefox on change, then use Reload in about:debugging
+npm run build:all  # Build both release directories without source maps
+npm run clean      # Remove generated build directories
+npm run size       # Check both builds against the bundle size limits
+npm run lint       # Check the extension TypeScript with Oxlint
+npm run watch:firefox # Rebuild Firefox on change, then use Reload in about:debugging
 npm run watch      # Rebuild on change only; reload the extension yourself
 npm run typecheck  # Pages (DOM) and the service worker (WebWorker)
 npm test           # Unit tests
-npm run check      # Typecheck, unit tests, and both browser builds
+npm run check      # Lint, typecheck, unit tests, both browser builds and size checks
 npm run test:ui    # Build and test the popup and file list in Chromium with local data
 npm run test:firefox # Test clicks, file lists, settings and redirects in Firefox (Node 22+)
+npm run test:firefox -- --legacy # Use Marionette to install on Firefox 128 and test consent
 npm run test:firefox -- --live # Also check a mainnet embed, download and preview
 npm run test:firefox -- --sandbox # Test the published static site and script sandbox
 npm run e2e        # Run Chromium UI checks, simulate an upgrade, then test against mainnet

@@ -11,13 +11,18 @@
   "scripts": {
     "build": "node ./scripts/build.mjs",
     "build:firefox": "node ./scripts/build.mjs --firefox",
+    "build:all": "node ./scripts/build.mjs --release && node ./scripts/build.mjs --release --firefox",
+    "clean": "node ./scripts/build.mjs --clean",
     "dev": "node ./scripts/dev.mjs",
     "example": "node ./scripts/serve.mjs",
     "icons": "node ./scripts/icons.mjs",
     "watch": "node ./scripts/build.mjs --watch",
+    "watch:firefox": "node ./scripts/build.mjs --watch --firefox",
+    "lint": "oxlint --deny-warnings -D no-eval -D no-implied-eval -D no-new-func src",
+    "size": "node ./scripts/check-bundle-size.mjs",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
     "test": "vitest run",
-    "check": "npm run typecheck && npm test && npm run build && npm run build:firefox",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build:all && npm run size",
     "test:ui": "npm run build && node ./scripts/ui.mjs",
     "test:firefox": "npm run build:firefox && node ./scripts/firefox.mjs",
     "e2e": "npm run test:ui && node ./scripts/upgrade.mjs && node ./scripts/e2e.mjs",
@@ -31,6 +36,7 @@
   "devDependencies": {
     "@types/chrome": "^0.3.10",
     "esbuild": "^0.28.2",
+    "oxlint": "^1.98.0",
     "playwright-core": "^1.65.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

@@ -1,4 +1,5 @@
-// Usage: node scripts/build.mjs [--firefox] [--watch]. scripts/dev.mjs imports build() instead.
+// Usage: node scripts/build.mjs [--firefox] [--watch] [--release] [--clean]. scripts/dev.mjs imports build() instead.
+import { createHash } from "node:crypto";
 import { watch as watchFiles } from "node:fs";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
@@ -10,7 +11,7 @@ export const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const chromiumDist = join(root, "dist");
 export { chromiumDist as dist };
 export const firefoxDist = join(root, "dist-firefox");
-const firefoxVersion = 142;
+const firefoxVersion = 128;
 /** What the site domain serves on every subdomain: a bootstrap page and the sites' service worker. */
 export const siteDomainDist = join(root, "dist-site-domain");
 const siteDomainDir = join(root, "site-domain");
@@ -39,7 +40,7 @@ function bundles(firefox, outdir) {
     background: firefox ? "src/firefox/background.ts" : "src/background/main.ts",
     viewer: "src/viewer/main.ts",
     popup: "src/popup/main.ts",
-    ...(!firefox && { offscreen: "src/offscreen/main.ts", player: "src/player/main.ts" }),
+    ...(firefox ? { consent: "src/firefox/consent-page.ts" } : { offscreen: "src/offscreen/main.ts", player: "src/player/main.ts" }),
   };
   return [
     ...Object.entries(pages).map(([name, path]) => ({ ...options, entryPoints: { [name]: path }, format: "esm" })),
@@ -65,10 +66,21 @@ export async function build({ watch = false, release = false, firefox = false, o
 
   await copyStatic(dist, firefox);
 
-  // The shared network host loads the SDK's WASM from this location.
-  await cp(join(sdkDist, "wasm", "ant_core_bg.wasm"), join(dist, "wasm", "ant_core_bg.wasm"));
-  for (const notice of ["THIRD-PARTY-NOTICES.txt", "RUST-STD-COPYRIGHT.html"]) {
-    await cp(join(sdkDist, "wasm", notice), join(dist, "wasm", notice)).catch(() => undefined);
+  // Ship the exact SDK binary and its matching licence notices. A release must
+  // be reproducible from the clean Rust revision identified by the SDK.
+  const wasm = join(sdkDist, "wasm");
+  const source = release && JSON.parse(await readFile(join(wasm, "source.json"), "utf8"));
+  if (release && source.dirty !== false) throw new Error("Release requires a clean SDK WASM build");
+  for (const [file, digest] of [
+    ["ant_core_bg.wasm", "wasmSha256"],
+    ["THIRD-PARTY-NOTICES.txt", "noticesSha256"],
+    ["RUST-STD-COPYRIGHT.html", "rustStdCopyrightSha256"],
+  ]) {
+    const bytes = await readFile(join(wasm, file));
+    if (release && createHash("sha256").update(bytes).digest("hex") !== source[digest]) {
+      throw new Error(`SDK checksum mismatch for ${file}`);
+    }
+    await writeFile(join(dist, "wasm", file), bytes);
   }
   for (const license of ["LICENSE-MIT", "LICENSE-APACHE"]) await cp(join(root, license), join(dist, license));
 
@@ -129,7 +141,7 @@ export async function build({ watch = false, release = false, firefox = false, o
 
 /** Copy static/ and stamp the package version into the manifest. */
 async function copyStatic(dist, firefox) {
-  const omitted = new Set(["manifest.json", ...(firefox ? ["offscreen.html", "player.html", "player.css"] : [])]);
+  const omitted = new Set(["manifest.json", ...(firefox ? ["offscreen.html", "player.html", "player.css"] : ["consent.html"])]);
   await cp(staticDir, dist, { recursive: true, filter: (path) => !omitted.has(relative(staticDir, path)) });
   const manifest = JSON.parse(await readFile(join(staticDir, "manifest.json"), "utf8"));
   const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
@@ -158,8 +170,12 @@ async function copyStatic(dist, firefox) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  if (process.argv.includes("--clean")) {
+    for (const dir of [chromiumDist, firefoxDist, siteDomainDist]) await rm(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   const watch = process.argv.includes("--watch");
   const firefox = process.argv.includes("--firefox");
-  await build({ watch, firefox });
+  await build({ watch, firefox, release: process.argv.includes("--release") });
   if (watch) console.log(`Watching for changes. Reload the extension in ${firefox ? "about:debugging" : "chrome://extensions"} after each build.`);
 }

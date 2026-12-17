@@ -11,7 +11,7 @@ Open files and websites from the Autonomi Network directly in your browser. Type
 - Load Autonomi media embedded in ordinary web pages. Control automatic loading and the file size limit from the toolbar.
 - Connect directly to storage nodes over WebRTC. The client verifies records as they arrive.
 
-This experimental release supports Chromium 148+ and Firefox desktop 142+. Firefox loads a complete media file before playback. It requires no wallet, account or local daemon. Availability and loading times depend on the network.
+This experimental release supports Chromium 148+ and Firefox desktop 128+. Firefox loads a complete media file before playback. It requires no wallet, account or local daemon. Availability and loading times depend on the network.
 
 The extension needs access across websites to find Autonomi links and embedded media. Automatic loading and background connections are enabled by default. Network peers can see your IP address. You can change both settings in the toolbar.
 
@@ -32,7 +32,7 @@ You can now open Autonomi content without running antd. If you installed antd ju
 
 ## Reviewer test
 
-1. On Chromium 148+ or Firefox desktop 142+, open the toolbar popup and wait for Mainnet. No credentials or daemon are needed.
+1. On Chromium 148+ or Firefox desktop 128+, allow network access, open the toolbar popup and wait for Mainnet. No credentials or daemon are needed.
 2. Type `ant`, press Space, paste `711c7e20006ff3e0ac6c1f3063286a0c1a3e4c409642e8c526173fa60bb7078a` and press Enter. A dog photo should open. The first connection can take several seconds.
 3. Click the Autonomi logo in the popup for the welcome screen. Toggle **Load in web pages** and reopen the popup to check persistence.
 
@@ -43,6 +43,11 @@ and translated setup instructions in both dashboards. Review the privacy
 disclosures and permission changes for each browser. Chrome now uses all-site
 host access and drops downloads, downloads.open and alarms. Check Firefox's
 `browsingActivity` data collection declaration and the consent prompt on upgrade.
+Firefox 128–139 shows a dedicated tab before connecting. Check that declining
+keeps it offline and **Network access** in the toolbar allows a new choice.
+The two web-ext minimum-version warnings for `data_collection_permissions`
+are expected because Firefox introduced this key in desktop 140 and Android 142.
+The extension targets desktop Firefox.
 The workflows update packages only. Listing text, privacy answers and screenshots stay in
 the dashboards.
 

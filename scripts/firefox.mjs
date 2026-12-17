@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -14,6 +15,7 @@ import { createManifest } from "@withautonomi/ant-browser-sdk";
 import { firefoxDist } from "./build.mjs";
 
 const executable = process.env.FIREFOX_PATH ?? (process.platform === "darwin" ? "/Applications/Firefox.app/Contents/MacOS/firefox" : "firefox");
+const legacy = process.argv.includes("--legacy");
 const live = process.argv.includes("--live");
 const image = "ant://711c7e20006ff3e0ac6c1f3063286a0c1a3e4c409642e8c526173fa60bb7078a";
 const wasm = await readFile(join(firefoxDist, "wasm/ant_core_bg.wasm"));
@@ -33,11 +35,12 @@ try {
   await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}/`;
   await writeFile(join(profile, "user.js"), [
+    'user_pref("marionette.port", 0);',
     'user_pref("browser.shell.checkDefaultBrowser", false);',
     'user_pref("browser.download.folderList", 2);',
     `user_pref("browser.download.dir", ${JSON.stringify(profile)});`,
   ].join("\n"));
-  const child = spawn(executable, ["-no-remote", "-headless", "-profile", profile, "--remote-debugging-port=0", "about:blank"], {
+  const child = spawn(executable, ["-no-remote", "-headless", ...(legacy ? ["--marionette"] : []), "-profile", profile, "--remote-debugging-port=0", "about:blank"], {
     // Recent Firefox requires this opt-in to inspect the extension's own UI.
     // Scope it to the test process and its disposable profile.
     env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" },
@@ -45,11 +48,14 @@ try {
   });
   const exited = new Promise((resolve) => child.once("close", resolve));
   try {
-    const call = await connect(child);
-    const { capabilities } = await call("session.new", { capabilities: {} });
+    const endpoint = await waitForEndpoint(child);
+    const driver = legacy ? await installLegacy(profile) : undefined;
+    const call = await connect(driver?.webSocketUrl ?? `${endpoint}/session`);
+    const { capabilities } = driver ?? await call("session.new", { capabilities: {} });
     console.log(`Testing Firefox ${capabilities.browserVersion}`);
-    await call("webExtension.install", { extensionData: { type: "path", path: firefoxDist } });
-    const { contexts: [{ context }] } = await call("browsingContext.getTree");
+    const { contexts: [initial] } = await call("browsingContext.getTree");
+    let context = initial.context;
+    if (!legacy) await call("webExtension.install", { extensionData: { type: "path", path: firefoxDist } });
     const go = (url) => call("browsingContext.navigate", { context, url, wait: "complete" });
     async function evaluate(expression) {
       const result = await call("script.evaluate", { expression, target: { context }, awaitPromise: true });
@@ -59,10 +65,40 @@ try {
     async function waitFor(expression, timeout = 10000) {
       const end = Date.now() + timeout;
       while (Date.now() < end) {
-        if (await evaluate(expression)) return;
+        try {
+          if (await evaluate(expression)) return;
+        } catch (error) {
+          // A navigation can replace the document while a poll is in flight.
+          if (!String(error).includes("Actor 'MessageHandlerFrame' destroyed")) throw error;
+        }
         await sleep(100);
       }
       throw new Error(`Timed out waiting for ${expression} at ${await evaluate("location.href")}`);
+    }
+
+    let consent;
+    if (Number.parseInt(capabilities.browserVersion, 10) < 140) {
+      for (let i = 0; i < 100 && !consent; i++) {
+        const { contexts } = await call("browsingContext.getTree");
+        consent = contexts.find((tab) => tab.url.endsWith("/consent.html"));
+        if (!consent) await sleep(100);
+      }
+      assert.ok(consent, "Missing Firefox network consent tab");
+      context = consent.context;
+      const connect = 'browser.runtime.sendMessage({target:"background",request:{type:"connect"}}).then(r => r.ok)';
+      await waitFor('document.querySelector("#choices")?.hidden === false');
+      assert.equal(await evaluate(connect), false);
+      await evaluate('document.querySelector("#decline").click()');
+      await waitFor('document.querySelector("#decision").textContent.includes("declined")');
+      await go(new URL("popup.html", consent.url).href);
+      await waitFor('document.querySelector("#network-access")?.textContent.includes("Off")');
+      assert.equal(await evaluate(connect), false);
+      await go(await evaluate('document.querySelector("#network-access").href'));
+      await waitFor('document.querySelector("#choices")?.hidden === false');
+      await evaluate('document.querySelector("#allow").click()');
+      await waitFor('document.querySelector("#decision").textContent.includes("allowed")');
+      await waitFor('browser.runtime.sendMessage({target:"background",request:{type:"status"}}).then(r => r.ok)');
+      console.log("Firefox refused connections before consent and after decline, then enabled access.");
     }
 
     await go(base);
@@ -115,7 +151,8 @@ try {
       const staticHome = `${frame}?.querySelector(".script-demo")?.dataset.scripts === "off"`;
       await go(`${base}?q=${encodeURIComponent(website)}`);
       await waitFor(staticHome, 120000);
-      await waitFor(`${frame}?.querySelector("img")?.naturalWidth > 0`, 120000);
+      // Firefox 128 reports naturalWidth 0 for an SVG with only a viewBox.
+      await waitFor(`${frame}?.querySelector("img")?.decode().then(() => true, () => false)`, 120000);
       await waitFor(`${frame}?.querySelector("link[rel=stylesheet]")?.href.startsWith("blob:")`, 120000);
       await waitFor(`${frame}?.querySelector("iframe")?.src.startsWith("blob:")`, 120000);
       await waitFor(`${frame}?.querySelector("audio")?.readyState >= 1`, 120000);
@@ -127,7 +164,16 @@ try {
       await waitFor('document.querySelector(".script-demo")?.dataset.scripts === "on"', 120000);
       console.log("Firefox static assets, site navigation and script sandbox passed.");
     }
-    await call("session.end");
+    if (consent) {
+      await go(consent.url);
+      await waitFor('document.querySelector("#choices")?.hidden === false');
+      await evaluate('document.querySelector("#decline").click()');
+      await waitFor('document.querySelector("#decision").textContent.includes("declined")');
+      await waitFor('browser.runtime.sendMessage({target:"background",request:{type:"status"}}).then(r => r?.ok === false, () => false)');
+      console.log("Firefox revoked network access.");
+    }
+    if (driver) await driver.end();
+    else await call("session.end");
   } finally {
     child.kill();
     await exited;
@@ -138,8 +184,8 @@ try {
 }
 
 // Commands run one at a time. Firefox chooses a free loopback port.
-async function connect(child) {
-  const endpoint = await new Promise((resolve, reject) => {
+async function waitForEndpoint(child) {
+  return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Firefox did not start WebDriver BiDi")), 20000);
     child.once("error", (error) => {
       clearTimeout(timer);
@@ -153,7 +199,10 @@ async function connect(child) {
       }
     });
   });
-  const socket = new WebSocket(`${endpoint}/session`);
+}
+
+async function connect(url) {
+  const socket = new WebSocket(url);
   await once(socket, "open");
   let id = 0;
   return async (method, params = {}) => {
@@ -164,4 +213,53 @@ async function connect(child) {
     if (result.type === "error") throw new Error(`${method}: ${result.message}`);
     return result.result;
   };
+}
+
+// Firefox 128 predates BiDi webExtension.install. Start its WebDriver session
+// with Marionette, install the temporary add-on, then use the same BiDi tests.
+async function installLegacy(profile) {
+  let port;
+  for (let i = 0; i < 100 && !port; i++) {
+    port = await readFile(join(profile, "MarionetteActivePort"), "utf8").catch(() => undefined);
+    if (!port) await sleep(100);
+  }
+  assert.ok(port, "Marionette did not start");
+  const socket = createConnection(Number(port), "127.0.0.1");
+  socket.setTimeout(15000, () => socket.destroy(new Error("Marionette timed out")));
+  const packets = readPackets(socket);
+  await packets.next(); // handshake
+  let id = 0;
+  async function send(command, params = {}) {
+    const packet = JSON.stringify([0, ++id, command, params]);
+    socket.write(`${Buffer.byteLength(packet)}:${packet}`);
+    const { value: [, , error, result] } = await packets.next();
+    if (error) throw new Error(error.message);
+    return result;
+  }
+  const { capabilities } = await send("WebDriver:NewSession", { webSocketUrl: true });
+  const { value } = await send("Addon:Install", { path: firefoxDist, temporary: true });
+  assert.equal(value, "autonomi@webex");
+  socket.setTimeout(0);
+  return {
+    capabilities,
+    webSocketUrl: capabilities.webSocketUrl,
+    async end() {
+      await send("WebDriver:DeleteSession");
+      socket.end();
+    },
+  };
+}
+
+async function* readPackets(socket) {
+  let bytes = Buffer.alloc(0);
+  for await (const chunk of socket) {
+    bytes = Buffer.concat([bytes, chunk]);
+    while (bytes.includes(":")) {
+      const prefix = bytes.indexOf(":");
+      const end = prefix + 1 + Number(bytes.subarray(0, prefix));
+      if (bytes.length < end) break;
+      yield JSON.parse(bytes.subarray(prefix + 1, end));
+      bytes = bytes.subarray(end);
+    }
+  }
 }

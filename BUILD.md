@@ -11,6 +11,11 @@ npm run package:firefox
 npm run package
 ```
 
+You can also run `npm run clean && npm run build:all` to recreate both release
+directories without ZIP files. The package workflow compares these outputs
+with the extracted packages. The two builds run in sequence because they
+both generate the site domain files.
+
 The Firefox package is `autonomi-<version>-firefox.zip` and the Chromium package
 is `autonomi-<version>.zip`. Each command also leaves the corresponding unpacked
 files in `dist-firefox/` or `dist/`. Compare extracted files, since ZIP timestamps,
@@ -36,21 +41,39 @@ sha256sum dist-firefox/wasm/ant_core_bg.wasm
 cmp "$sdk/dist/wasm/ant_core_bg.wasm" dist-firefox/wasm/ant_core_bg.wasm
 ```
 
-The SDK's [maintainer instructions](https://github.com/WithAutonomi/ant-browser-sdk#maintainer-workflow)
-describe how to rebuild the Rust client independently. To inspect the exact
-sources for this installation, read the SDK version and client revision before
-leaving the extension directory.
+Release builds check the SHA-256 values for the WASM and both licence files
+against the SDK metadata and require a clean Rust source revision.
+
+### Rebuild the binary from Rust
+
+The following commands reproduce the SDK 0.1.5 binary directly with Rust
+1.99.0 and wasm-pack 0.15.0. Use a shell with Git, rustup and a native build
+toolchain. Start in the extension directory after `npm ci`. The client revision
+and tool versions come from the installed SDK, so no moving branch is involved.
 
 ```sh
-sdk_version=$(node -p "require('./$sdk/package.json').version")
-client_revision=$(node -p "require('./$sdk/dist/wasm/source.json').revision")
-git clone --branch "v$sdk_version" https://github.com/WithAutonomi/ant-browser-sdk.git
-cd ant-browser-sdk
+set -eu
+wasm="$PWD/node_modules/@withautonomi/ant-browser-sdk/dist/wasm"
+metadata() { node -p "require(process.argv[1])[process.argv[2]]" "$wasm/source.json" "$1"; }
+revision=$(metadata revision)
+export RUSTUP_TOOLCHAIN=$(metadata rustc | cut -d' ' -f2)
+pack_version=$(metadata wasmPack | cut -d' ' -f2)
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+cargo install wasm-pack --version "=$pack_version" --locked
+work=$(mktemp -d)
+git init -q "$work/ant-client"
+cd "$work/ant-client"
+git fetch --depth 1 https://github.com/WithAutonomi/ant-client.git "$revision"
+git checkout -q --detach FETCH_HEAD
+echo "$(metadata cargoLockSha256)  Cargo.lock" | sha256sum -c -
+wasm-pack build --target web --out-dir "$work/rebuilt" --release ant-core \
+  --no-default-features --features browser-wasm --locked
+echo "$(metadata wasmSha256)  $work/rebuilt/ant_core_bg.wasm" | sha256sum -c -
+cmp "$work/rebuilt/ant_core_bg.wasm" "$wasm/ant_core_bg.wasm"
 ```
 
-With the Rust and wasm-pack versions recorded in `source.json`, Python 3.11+
-and the `wasm32-unknown-unknown` target installed, run
-`ANT_CLIENT_REF="$client_revision" npm run sync:wasm`. The SDK fetches the
-specified [Rust client](https://github.com/WithAutonomi/ant-client) revision and
-builds the `ant-core` crate with the `browser-wasm` feature and default features
-disabled.
+The [SDK maintainer workflow](https://github.com/WithAutonomi/ant-browser-sdk#maintainer-workflow)
+also regenerates the third-party notices. Run `ANT_CLIENT_REF="$revision" npm run sync:wasm`
+in the matching SDK tag (currently `v0.1.5`) with Python 3.11+ and the Rust
+documentation component installed. Notice generation uses the GitHub API and
+can hit its rate limit. The binary-only procedure above works independently.

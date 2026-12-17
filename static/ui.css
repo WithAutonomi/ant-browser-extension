@@ -337,6 +337,19 @@ input[type="checkbox"] {
   }
 }
 
+.consent {
+  display: grid;
+  gap: 1rem;
+  max-width: 38rem;
+  margin: 8vh auto;
+  padding: clamp(1.25rem, 5vw, 2.5rem);
+  font-size: 1rem;
+}
+
+.consent button {
+  flex: 1;
+}
+
 /* Popup: a short list of settings, each a row with its control on the right. */
 
 .popup {
