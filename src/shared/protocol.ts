@@ -2,13 +2,12 @@ import type { AntSource } from "./link.js";
 import type { SiteResolution } from "./site.js";
 
 /**
- * Messages between extension contexts. The extension opts into structured-clone
- * message serialization (Chrome 148+), so byte arrays cross contexts as copies
- * rather than as JSON.
+ * Firefox uses structured clone for messages. Chrome 148+ opts into it via the
+ * manifest, so both browsers send byte arrays as copies.
  *
  * Every message is an envelope naming its target, because `runtime.sendMessage`
- * reaches every extension page. The offscreen document hosts the network
- * client; everything else asks the background service worker, which relays.
+ * reaches every extension page. Firefox hosts the network client in its
+ * background page. Chromium forwards network requests to the offscreen host.
  */
 export type MessageTarget = "background" | "offscreen";
 
@@ -102,9 +101,13 @@ export type HostRequest =
    * the file's first bytes, and the whole file when it is a manifest small
    * enough to be read as one.
    */
-  | { readonly type: "site"; readonly link: string; readonly path: string }
+  | { readonly type: "site"; readonly link: string; readonly path: string; readonly expectedBootstrap?: string }
   | {
       readonly type: "open";
+      /** Bind a viewer or site lookup to the settings that started it. */
+      readonly expectedBootstrap?: string;
+      /** Embedded resources must use the network that opened the page. */
+      readonly networkId?: string;
       readonly source: AntSource;
       /**
        * Default true: wait for the file's first bytes when its name and

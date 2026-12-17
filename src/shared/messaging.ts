@@ -40,7 +40,7 @@ export async function sendRequest<Request extends BackgroundRequest>(
   return reply.value;
 }
 
-/** Ask the background service worker; it relays network requests to the host. */
+/** Ask the background context, which owns or relays requests to the network host. */
 export function askBackground<Request extends BackgroundRequest>(request: Request): Promise<ResponseOf<Request>> {
   return sendRequest("background", request);
 }

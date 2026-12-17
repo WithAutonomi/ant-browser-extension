@@ -3,6 +3,7 @@ import { AutonomiClient, type PublicFileReader } from "@withautonomi/ant-browser
 import { siteNetworkToken } from "../src/shared/connection.js";
 import { siteReadTimeoutMs } from "../src/shared/site-domain.js";
 import { waitForRead } from "../src/shared/read-timeout.js";
+import { createHostHandler } from "../src/offscreen/requests.js";
 import { AntHost } from "../src/offscreen/host.js";
 import { FileReads, READ_LIMIT_MS } from "../src/offscreen/reads.js";
 import { ReadScheduler } from "../src/offscreen/scheduler.js";
@@ -209,11 +210,10 @@ describe("outstanding SDK reads", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("keeps all six active slots through timeouts and lets retries join the unfinished reads", async () => {
+  it("aborts timed-out SDK calls and releases their scheduler slots for fresh retries", async () => {
     expect(BLOCK_TIMEOUT_MS).toBeLessThan(READ_LIMIT_MS);
     const scheduler = new ReadScheduler(MAX_BACKGROUND_READS, LARGE_FILE_BYTES);
     const finish: Array<() => void> = [];
-    // Like the SDK, aborting the wrapper cannot stop the underlying work.
     const read = vi.fn((start: number, _length: number, { signal }: { signal?: AbortSignal } = {}) =>
       new Promise<Uint8Array>((resolve, reject) => {
         signal?.addEventListener("abort", () => reject(signal.reason));
@@ -224,10 +224,11 @@ describe("outstanding SDK reads", () => {
     const timeouts = batch().map((p) => expect(p).rejects.toThrow(/timed out/i));
     await vi.advanceTimersByTimeAsync(READ_LIMIT_MS);
     await Promise.all(timeouts);
-    expect(scheduler.active).toBe(MAX_BACKGROUND_READS);
+    expect(scheduler.active).toBe(0);
+    for (const [, , options] of read.mock.calls) expect(options?.signal?.aborted).toBe(true);
     const retries = batch();
     await vi.advanceTimersByTimeAsync(0);
-    expect(read).toHaveBeenCalledTimes(MAX_BACKGROUND_READS);
+    expect(read).toHaveBeenCalledTimes(2 * MAX_BACKGROUND_READS);
     finish.forEach((done) => done());
     expect(await Promise.all(retries)).toEqual(retries.map((_, i) => new Uint8Array([i])));
     expect(scheduler.active).toBe(0);
@@ -274,6 +275,33 @@ describe("reader eviction", () => {
   // Inline DataMaps let these tests open the stub readers without loading WASM.
   const source = (id: number) => ({ link: "ant://" + id.toString(16).padStart(66, "0") });
 
+  it("binds host requests across browser contexts and suppresses probes for whole files", async () => {
+    const file = {
+      name: "video.mp4", contentType: "video/mp4", size: 1, close: vi.fn(),
+      read: vi.fn(async () => Uint8Array.of(7)), primePlayback: vi.fn(),
+    };
+    const openFile = vi.fn(async () => file);
+    const connect = vi.spyOn(AutonomiClient, "connect").mockImplementation(async () => Object.assign(client(), { openFile }));
+    const dispatch = createHostHandler(new AntHost());
+    const { networkId } = await dispatch({ type: "open", source: source(0), playback: false, expectedBootstrap: "" });
+    expect(file.primePlayback).not.toHaveBeenCalled();
+    const block = { type: "read", source: source(0), start: 0, length: 1, background: true } as const;
+    const siteNetwork = await siteNetworkToken(networkId, block.source.link);
+    await expect(dispatch({ ...block, networkId })).resolves.toEqual(Uint8Array.of(7));
+    await dispatch({ type: "configure", config: { bootstrapMultiaddr: "custom-b", stayConnected: false } });
+    const stale = [
+      { type: "describe", link: block.source.link, expectedBootstrap: "" },
+      { type: "site", link: block.source.link, path: "", expectedBootstrap: "" },
+      { type: "open", source: source(0), expectedBootstrap: "" },
+      { type: "open", source: source(1), networkId },
+      { ...block, networkId },
+      { ...block, siteNetwork },
+    ] as const;
+    for (const request of stale) await expect(dispatch(request)).rejects.toThrow("Network settings changed");
+    expect(connect).toHaveBeenCalledOnce();
+    expect(file.read).toHaveBeenCalledOnce();
+  });
+
   it("rejects later blocks from a response opened on a different network", async () => {
     const readMediaBlock = vi.fn(async () => Uint8Array.of(7));
     const openFile = vi.fn(async () => ({
@@ -307,9 +335,9 @@ describe("reader eviction", () => {
     expect(connect).toHaveBeenCalledOnce();
   });
 
-  it("releases a cancelled media pull before a shared legacy reader finishes opening", async () => {
+  it("releases a cancelled media pull before a shared reader finishes opening", async () => {
     const read = vi.fn(async () => Uint8Array.of(7));
-    const file = { name: "video.mp4", contentType: "video/mp4", size: 42, read, close: vi.fn() };
+    const file = { name: "video.mp4", contentType: "video/mp4", size: 42, readMediaBlock: read, close: vi.fn() };
     let finish!: (value: typeof file) => void;
     const openFile = vi.fn(() => new Promise<typeof file>(resolve => { finish = resolve; }));
     vi.spyOn(AutonomiClient, "connect").mockResolvedValue(Object.assign(client(), { openFile }));
@@ -326,7 +354,7 @@ describe("reader eviction", () => {
     finish(file);
     await expect(other).resolves.toEqual(Uint8Array.of(7));
     expect(read).toHaveBeenCalledOnce();
-    expect(read).toHaveBeenCalledWith(1, 1);
+    expect(read).toHaveBeenCalledWith(1, 1, { signal: expect.any(AbortSignal) });
     expect(file.close).not.toHaveBeenCalled();
   });
 
@@ -375,12 +403,17 @@ describe("reader eviction", () => {
     expect(openFile).toHaveBeenCalledTimes(2);
   });
 
-  it("lets a cancelled legacy media waiter leave a stalled probe after dispatch", async () => {
+  it("withdraws a cancelled media pull while the SDK is still priming", async () => {
     const sendMessage = vi.fn().mockResolvedValue({ ok: true, value: [] });
     vi.stubGlobal("chrome", { runtime: { getURL: (path: string) => path, sendMessage } });
     const close = vi.fn();
-    const read = vi.fn(() => new Promise<Uint8Array>(() => {}));
-    const openFile = vi.fn(async () => ({ name: "video.mp4", contentType: "video/mp4", size: 500, read, close }));
+    const read = vi.fn((_start, _limit, { signal }) => new Promise<Uint8Array>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+    }));
+    const openFile = vi.fn(async () => ({
+      name: "video.mp4", contentType: "video/mp4", size: 500, readMediaBlock: read, close,
+      primePlayback: () => new Promise<void>(() => {}),
+    }));
     vi.spyOn(AutonomiClient, "connect").mockResolvedValue(Object.assign(client(), { openFile }));
     const host = new AntHost();
     await host.open(source(0), { detectType: true, page: "player" });
@@ -392,6 +425,7 @@ describe("reader eviction", () => {
     expect(read).toHaveBeenCalledOnce();
     const result = expect(pull).rejects.toThrow("left");
     controller.abort(new Error("left"));
+    expect(read.mock.calls[0]![2].signal.aborted).toBe(true);
     await vi.advanceTimersByTimeAsync(READER_SWEEP_INTERVAL_MS + READER_LINGER_MS);
     expect(host.status().openFiles).toBe(0);
     expect(close).toHaveBeenCalledOnce();
@@ -434,10 +468,12 @@ describe("reader eviction", () => {
     const openFile = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(replacement);
     vi.spyOn(AutonomiClient, "connect").mockImplementation(async () => Object.assign(client(), { openFile }));
     const host = new AntHost();
-    const { networkId } = await host.open(source(0), { detectType: true, page: "playing" });
-    const pull = () => host.recover(() => host.read(source(0), 0, 1, {
-      background: false, media: true, networkId, page: "playing", signal: new AbortController().signal,
-    }));
+    const dispatch = createHostHandler(host);
+    const { networkId } = await dispatch({ type: "open", source: source(0), page: "playing" });
+    const pull = () => dispatch({
+      type: "read", source: source(0), start: 0, length: 1,
+      background: false, media: true, networkId, page: "playing", readId: "pull",
+    });
     await expect(pull()).resolves.toEqual(Uint8Array.of(1));
     expect(first.close).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(READER_SWEEP_INTERVAL_MS);
@@ -477,7 +513,7 @@ describe("reader eviction", () => {
   it("evicts speculative previews before the next requested file or a playing page", async () => {
     const readers = Array.from({ length: MAX_OPEN_READERS }, () => ({
       name: "video.mp4", contentType: "video/mp4", size: 2_000_000,
-      read: vi.fn(() => new Promise<Uint8Array>(() => {})), close: vi.fn(),
+      primePlayback: vi.fn(() => new Promise<void>(() => {})), close: vi.fn(),
     }));
     const next = { ...readers[0], read: vi.fn().mockResolvedValue(new Uint8Array([42])), close: vi.fn() };
     const openFile = vi.fn();
@@ -536,29 +572,27 @@ describe("playback SDK lifecycle", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  for (const managed of [true, false]) {
-    it(`gives a download joining an active range its full deadline (playback SDK: ${managed})`, async () => {
-      const scheduler = new ReadScheduler(1, 100);
-      let finish!: () => void;
-      const read = vi.fn((_start, _length, { signal }: { signal?: AbortSignal } = {}) =>
-        new Promise<Uint8Array>((resolve, reject) => {
-          signal?.addEventListener("abort", () => reject(signal.reason));
-          finish = () => resolve(Uint8Array.of(7));
-        }));
-      const ranges = new FileReads({ size: 20, ...(managed ? { primePlayback: vi.fn() } : {}), read } as unknown as PublicFileReader);
-      const old = expect(ranges.read(0, 1, scheduler)).rejects.toThrow(/timed out/i);
-      await vi.advanceTimersByTimeAsync(READ_LIMIT_MS - 1);
-      const fresh = expect(ranges.read(0, 1, scheduler)).resolves.toEqual(Uint8Array.of(7));
-      await vi.advanceTimersByTimeAsync(2);
-      await old;
-      expect(scheduler.active).toBe(1);
-      finish();
-      await fresh;
-      expect(read).toHaveBeenCalledOnce();
-      expect(scheduler.active).toBe(0);
-      expect(vi.getTimerCount()).toBe(0);
-    });
-  }
+  it("gives a download joining an active range its full deadline", async () => {
+    const scheduler = new ReadScheduler(1, 100);
+    let finish!: () => void;
+    const read = vi.fn((_start, _length, { signal }: { signal?: AbortSignal } = {}) =>
+      new Promise<Uint8Array>((resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason));
+        finish = () => resolve(Uint8Array.of(7));
+      }));
+    const ranges = new FileReads({ size: 20, read } as unknown as PublicFileReader);
+    const old = expect(ranges.read(0, 1, scheduler)).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(READ_LIMIT_MS - 1);
+    const fresh = expect(ranges.read(0, 1, scheduler)).resolves.toEqual(Uint8Array.of(7));
+    await vi.advanceTimersByTimeAsync(2);
+    await old;
+    expect(scheduler.active).toBe(1);
+    finish();
+    await fresh;
+    expect(read).toHaveBeenCalledOnce();
+    expect(scheduler.active).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it("keeps a promoted range alive after its original queue deadline", async () => {
     const scheduler = new ReadScheduler(1, 100);
@@ -581,7 +615,7 @@ describe("playback SDK lifecycle", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("keeps a newer foreground read joinable when the first SDK waiter times out", async () => {
+  it("keeps a newer foreground read joinable when the first waiter times out", async () => {
     let finish!: (bytes: Uint8Array) => void;
     const read = vi.fn((_start, _length, { signal }) => new Promise<Uint8Array>((resolve, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason));
@@ -598,7 +632,7 @@ describe("playback SDK lifecycle", () => {
     expect(scheduler.active).toBe(0);
     finish(Uint8Array.of(7));
     expect(await Promise.all([second, download])).toEqual([Uint8Array.of(7), Uint8Array.of(7)]);
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -653,7 +687,7 @@ describe("playback SDK lifecycle", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("promotes a queued pull, then delegates new waiters to the SDK", async () => {
+  it("promotes a queued pull once and shares it with subsequent exact reads", async () => {
     const scheduler = new ReadScheduler(1, 100);
     let release!: () => void;
     const busy = scheduler.run(1, () => new Promise<void>((done) => { release = done; }));
@@ -669,7 +703,7 @@ describe("playback SDK lifecycle", () => {
     expect(scheduler.waiting).toBe(0);
     expect(read).toHaveBeenCalledOnce();
     const active = ranges.read(0, 1);
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledOnce();
     finish(Uint8Array.of(7));
     await Promise.all([queued, promoted, active]);
     release();

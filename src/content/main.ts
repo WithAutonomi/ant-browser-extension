@@ -174,7 +174,9 @@ function processAttribute(element: Element, attribute: string): void {
   if (!value) return;
   if (element.tagName === "LINK" && !isResourceLink(element)) return;
   if (element.tagName === "INPUT" && (element as HTMLInputElement).type !== "image") return;
-  const video = streamingVideo(element, attribute);
+  // Only Chromium can serve a player frame with byte ranges. Firefox uses
+  // the same bounded blob path for video and audio, including <source>.
+  const video = FIREFOX ? undefined : streamingVideo(element, attribute);
   if (video) {
     if (isAntLink(value)) mountPlayer(video, element === video ? "src" : "source", value);
     else unmountPlayer(video);
@@ -427,7 +429,7 @@ async function fetchWhole(source: AntSource): Promise<Blob> {
   const limit = (settings ?? current).maxPageResourceBytes;
   if (info.size > limit) {
     throw new Error(
-      `${info.name} is ${info.size} bytes, above the page-resource limit of ${limit} bytes; link to it instead, and it streams`,
+      `${info.name} is ${info.size} bytes, above the page-resource limit of ${limit} bytes. Open the link directly instead`,
     );
   }
   const parts: Uint8Array[] = [];

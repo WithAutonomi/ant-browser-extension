@@ -13,7 +13,7 @@
       <a class="wordmark" href="viewer.html" target="_blank" title="About this extension">
         <img src="icons/autonomi-logo.svg" alt="Autonomi" width="123" height="20" />
       </a>
-      <span id="status" class="network-status" data-state="idle">
+      <span id="status" class="network-status" data-state="idle" role="status">
         <span class="status-light" aria-hidden="true"></span>
         <span id="status-text">Idle</span>
       </span>
@@ -27,7 +27,7 @@
         </span>
         <button id="dismiss-notice" class="secondary" type="button">Got it</button>
       </section>
-      <section class="settings card">
+      <section class="settings card" aria-label="Settings">
         <label class="setting">
           <span class="setting-text">
             <span class="setting-title">Load in web pages</span>
@@ -38,32 +38,32 @@
 
         <label class="setting">
           <span class="setting-text">
-            <span class="setting-title">Stay connected</span>
-            <span class="setting-detail">Files start loading sooner</span>
-          </span>
-          <input id="stay-connected" class="switch" type="checkbox" role="switch" />
-        </label>
-
-        <label class="setting">
-          <span class="setting-text">
             <span class="setting-title">Page file limit</span>
-            <span class="setting-detail">Largest file a page can load</span>
+            <span id="size-detail" class="setting-detail" aria-live="polite">Largest file a page can load</span>
           </span>
           <span class="number-field">
-            <input id="max-size" type="number" min="1" max="2048" step="1" aria-label="Page file limit in megabytes" />
+            <input id="max-size" type="number" required aria-describedby="size-detail" min="1" max="2048" step="1" aria-label="Page file limit in megabytes" />
             <span class="unit">MB</span>
           </span>
         </label>
 
-        <details id="website-scripts" class="setting-group">
+        <label class="setting">
+          <span class="setting-text">
+            <span class="setting-title">Stay connected</span>
+            <span class="setting-detail">Connect at startup for faster loading</span>
+          </span>
+          <input id="stay-connected" class="switch" type="checkbox" role="switch" />
+        </label>
+
+        <details id="website-scripts" name="advanced" class="setting-group">
           <summary class="setting">
             <span class="setting-text">
               <span class="setting-title">Website scripts</span>
-              <span id="site-scripts-state" class="setting-detail">Off: websites are static pages</span>
+              <span id="site-scripts-state" class="setting-detail">Off · Static pages only</span>
             </span>
             <span class="chevron" aria-hidden="true"></span>
           </summary>
-          <div class="setting-panel">
+          <form id="domain-form" class="setting-panel" autocomplete="off">
             <label class="setting">
               <span class="setting-text">
                 <span class="setting-title">Run website scripts</span>
@@ -74,26 +74,23 @@
             <label class="setting">
               <span class="setting-text">
                 <span class="setting-title">Open sandbox automatically</span>
-                <span id="site-auto-open-detail" class="setting-detail">Off: a site offers a link to its sandbox</span>
+                <span id="site-auto-open-detail" class="setting-detail">Choose when to run scripts on each site</span>
               </span>
               <input id="site-auto-open" class="switch" type="checkbox" role="switch" />
             </label>
-            <input
-              id="site-domain"
-              type="text"
-              spellcheck="false"
-              placeholder="Site domain"
-              aria-label="Site domain"
-            />
+            <label class="setting-title" for="site-domain">Site domain</label>
+            <input id="site-domain" type="text" spellcheck="false" aria-describedby="site-domain-detail domain-feedback" />
             <p id="site-domain-detail" class="setting-detail">
-              In the sandbox, a website opens at its own subdomain of this domain, which serves only the page that
-              connects it to this extension. Leave empty for the built-in domain.
+              Each sandboxed site gets its own subdomain. Use a domain you trust or leave blank for the default.
             </p>
-            <button id="save-site-domain" type="button" class="secondary">Save</button>
-          </div>
+            <div class="save-row">
+              <button id="save-site-domain" type="submit" class="secondary">Save domain</button>
+              <span id="domain-feedback" class="setting-detail" role="status"></span>
+            </div>
+          </form>
         </details>
 
-        <details class="setting-group">
+        <details name="advanced" class="setting-group">
           <summary class="setting">
             <span class="setting-text">
               <span class="setting-title">Network</span>
@@ -101,21 +98,25 @@
             </span>
             <span class="chevron" aria-hidden="true"></span>
           </summary>
-          <div class="setting-panel">
-            <input
-              id="bootstrap"
-              type="text"
-              spellcheck="false"
-              placeholder="Bootstrap multiaddress"
-              aria-label="Custom bootstrap multiaddress"
-            />
-            <p class="setting-detail">Leave empty for mainnet. Use only an address from a source you trust: it pins the node's certificate and identity.</p>
-            <button id="save-network" type="button" class="secondary">Save and reconnect</button>
-          </div>
+          <form id="network-form" class="setting-panel" autocomplete="off">
+            <label class="setting-title" for="bootstrap">Custom bootstrap multiaddress</label>
+            <input id="bootstrap" type="text" spellcheck="false" placeholder="Mainnet (default)"
+              aria-describedby="bootstrap-detail network-feedback" />
+            <p id="bootstrap-detail" class="setting-detail">
+              Leave blank for mainnet. Use only a trusted address because it pins the node's certificate and identity.
+            </p>
+            <div class="save-row">
+              <button id="save-network" type="submit" class="secondary">Save network</button>
+              <span id="network-feedback" class="setting-detail" role="status"></span>
+            </div>
+          </form>
         </details>
       </section>
 
-      <p class="footnote">Type <kbd>ant</kbd> <kbd>space</kbd> or <code>ant://</code> in the address bar to open a file or website.</p>
+      <p id="settings-error" class="setting-detail" role="alert"></p>
+      <p class="footnote">Address bar shortcut <kbd>ant</kbd> <kbd>space</kbd>
+        <a href="viewer.html" target="_blank">Quick guide</a>
+      </p>
     </main>
   </body>
 </html>

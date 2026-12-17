@@ -60,7 +60,7 @@ describe("media response ranges", () => {
     },
   );
 
-  it("joins identical playback pulls without truncating a concurrent exact download", async () => {
+  it("delegates independent playback pulls to the SDK without truncating an exact download", async () => {
     const raw = {
       read: vi.fn(async () => Uint8Array.of(0, 1, 2)),
       readMediaBlock: vi.fn(async () => Uint8Array.of(0)),
@@ -72,17 +72,23 @@ describe("media response ranges", () => {
     expect(await first).toHaveLength(1);
     expect(await second).toEqual(await first);
     expect(await exact).toHaveLength(3);
-    expect(raw.readMediaBlock).toHaveBeenCalledTimes(1);
+    expect(raw.readMediaBlock).toHaveBeenCalledTimes(2);
     expect(raw.read).toHaveBeenCalledTimes(1);
   });
 
-  it("shares the exact read with an older SDK", async () => {
-    const raw = { read: vi.fn(async () => Uint8Array.of(0, 1)) };
-    const ranges = new FileReads(raw as unknown as PublicFileReader);
-    const first = ranges.readMediaBlock(0, 2);
-    const second = ranges.read(0, 2);
-    await expect(first).resolves.toHaveLength(2);
-    expect(await second).toEqual(await first);
-    expect(raw.read).toHaveBeenCalledOnce();
+  it("cancels just one SDK waiter when two players pull the same bytes", async () => {
+    const readMediaBlock = vi.fn((_start, _length, { signal }) => new Promise<Uint8Array>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+    }));
+    const ranges = new FileReads({ readMediaBlock, close: vi.fn() } as unknown as PublicFileReader);
+    const player = new AbortController();
+    const first = ranges.readMediaBlock(0, 2, player.signal);
+    const second = ranges.readMediaBlock(0, 2);
+    player.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(readMediaBlock.mock.calls[0]![2].signal.aborted).toBe(true);
+    expect(readMediaBlock.mock.calls[1]![2].signal.aborted).toBe(false);
+    ranges.close();
+    await expect(second).rejects.toMatchObject({ name: "AbortError" });
   });
 });

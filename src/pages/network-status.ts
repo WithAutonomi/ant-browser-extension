@@ -24,25 +24,30 @@ export function watchNetworkStatus(
   label: HTMLElement,
   options: { readonly intervalMs: number; readonly whileVisible?: boolean; readonly onConnected?: () => void },
 ): void {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let polling = false;
 
   async function poll(): Promise<void> {
-    timer = undefined;
-    if (options.whileVisible && document.visibilityState !== "visible") return;
+    if (polling || (options.whileVisible && document.visibilityState !== "visible")) return;
+    polling = true;
     try {
       show(await askBackground({ type: "status" }));
     } catch (error) {
       badge.dataset.state = "failed";
-      label.textContent = "Offline";
+      if (label.textContent !== "Offline") label.textContent = "Offline";
       badge.title = error instanceof Error ? error.message : String(error);
     }
-    timer = setTimeout(() => void poll(), options.intervalMs);
+    setTimeout(() => {
+      polling = false;
+      void poll();
+    }, options.intervalMs);
   }
 
   function show(status: HostStatus): void {
     if (status.state === "connected") options.onConnected?.();
     badge.dataset.state = status.state;
-    label.textContent = LABELS[status.state](status);
+    // Only announce a change, never the same status on every poll.
+    const text = LABELS[status.state](status);
+    if (label.textContent !== text) label.textContent = text;
     const peer = status.peerId ? `\nBootstrap peer ${status.peerId.slice(0, PEER_ID_DISPLAY_LENGTH)}…` : "";
     const summary = status.state === "idle" ? "Connects when a file is opened" : `${status.state} to ${status.network}`;
     badge.title = `${summary}\n${status.message ?? ""}${peer}\nOpen files: ${status.openFiles}`.replace(/\n+/gu, "\n").trim();
@@ -50,7 +55,7 @@ export function watchNetworkStatus(
 
   if (options.whileVisible) {
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && timer === undefined) void poll();
+      if (document.visibilityState === "visible") void poll();
     });
   }
   void poll();

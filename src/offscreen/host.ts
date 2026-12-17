@@ -31,7 +31,6 @@ import { waitForRead } from "../shared/read-timeout.js";
 import type { ConnectionState, FileInfo, HostConfig, HostStatus, LinkDescription } from "../shared/protocol.js";
 import { fileNameOf, resolveFilesPath, resolvePagePath, resolveSitePath, siteIndexOf, type SiteResolution } from "../shared/site.js";
 import { FileReads, READ_LIMIT_MS } from "./reads.js";
-import { SiteFiles } from "./site-files.js";
 import { ReadScheduler } from "./scheduler.js";
 
 /** What the client reads for a source. */
@@ -40,7 +39,6 @@ type ReadTarget = string | PrivateFileReference | ManifestEntry;
 /** A target, and the name its link gave it when the file itself has none. */
 interface NamedTarget {
   readonly target: ReadTarget;
-  readonly siteEntry?: boolean;
   readonly name?: string;
 }
 
@@ -50,7 +48,6 @@ const NO_BYTES = new Uint8Array(0);
 
 interface OpenFile {
   readonly reads: FileReads;
-  readonly siteFiles?: SiteFiles;
   /** Final once the type is detected; until then the declared or name-based type. */
   info: FileInfo;
   /** Resolves to the detected info; started by the first caller that needs it. */
@@ -107,7 +104,6 @@ export class AntHost {
   #state: ConnectionState = "idle";
   #network = "mainnet";
   #message?: string;
-  #siteFiles = new SiteFiles();
   #readers = new Map<string, ReaderSlot>();
   #links = new Map<string, ReturnType<typeof parseManifestLink>>();
   /** What file links hold, read once; `undefined` for a plain file. Content never changes at an address. */
@@ -199,7 +195,8 @@ export class AntHost {
    * Resolve a path at a file link: inside the website there, or among the
    * files of the manifest there, or report that the file is neither.
    */
-  async site(link: string, path: string): Promise<SiteResolution> {
+  async site(link: string, path: string, expectedBootstrap?: string): Promise<SiteResolution> {
+    checkBootstrap(expectedBootstrap, this.#config.bootstrapMultiaddr);
     const held = await this.#stored(link);
     if (!held) return { kind: "not-site" };
     if (held.kind === "page") return resolvePagePath(path);
@@ -213,8 +210,14 @@ export class AntHost {
    */
   async open(
     source: AntSource,
-    { detectType, playback = true, page }: { detectType: boolean; playback?: boolean; page?: string },
+    { detectType, playback = true, page, expectedBootstrap, networkId }: {
+      detectType: boolean; playback?: boolean; page?: string; expectedBootstrap?: string; networkId?: string;
+    },
   ): Promise<FileInfo> {
+    checkBootstrap(expectedBootstrap, this.#config.bootstrapMultiaddr);
+    if (networkId !== undefined && networkId !== this.#networkId) {
+      throw new Error("Network settings changed. Reopen this link to resume.");
+    }
     return this.#holding(source, async (file, slot) => {
       if (!detectType) return file.info;
       const info = await this.#detectType(file);
@@ -252,18 +255,14 @@ export class AntHost {
     }
     signal?.throwIfAborted();
     return this.#holding(source, (file, slot) => {
-      // Opening can outlive an HTTP pull. In particular, an older SDK
-      // cannot withdraw a new read once it has been dispatched.
+      // Opening can outlive the HTTP pull.
       signal?.throwIfAborted();
       if (media && !background) {
         // A reconnect can replace the reader between HTTP headers and a pull.
         if (page) slot.pages.add(page);
         return file.reads.readMediaBlock(start, length, signal);
       }
-      const load = () => file.reads.read(start, length, background ? this.#scheduler : undefined);
-      return file.siteFiles
-        ? file.siteFiles.read(sourceKey(source), file.info.size, start, length, load)
-        : load();
+      return file.reads.read(start, length, background ? this.#scheduler : undefined);
     }, signal);
   }
 
@@ -377,7 +376,7 @@ export class AntHost {
 
   async #openFile(source: AntSource, signal: AbortSignal): Promise<OpenFile> {
     const networkId = this.#networkId;
-    const { target, name: givenName, siteEntry } = await this.#target(source, signal);
+    const { target, name: givenName } = await this.#target(source, signal);
     signal.throwIfAborted();
     const client = await this.#client();
     signal.throwIfAborted();
@@ -386,7 +385,6 @@ export class AntHost {
     const info: FileInfo = { networkId, name, size: reader.size, contentType: resolveContentType(reader.contentType, name, NO_BYTES) };
     return {
       reads: new FileReads(reader),
-      ...(siteEntry ? { siteFiles: this.#siteFiles } : {}),
       info,
       // A declared or name-based type needs no bytes.
       typed: info.contentType === UNKNOWN_TYPE ? undefined : Promise.resolve(info),
@@ -407,7 +405,7 @@ export class AntHost {
         // A file link with an entry names a file of the manifest at the address, website or not.
         const file = held.entries.get(source.entry);
         if (!file) throw new Error(`${held.site ? "The website" : "The manifest"} has no file named ${source.entry}`);
-        return { target: file, siteEntry: held.site };
+        return { target: file };
       }
       // Any other file is the file itself, and the entry the name its link gave it.
       const name = fileNameOf(source.entry);
@@ -572,7 +570,6 @@ export class AntHost {
     for (const slot of this.#readers.values()) closeSlot(slot, reason);
     this.#readers.clear();
     this.#held.clear();
-    this.#siteFiles = new SiteFiles();
     this.#connected?.close();
     this.#connected = undefined;
     this.#clientPromise = undefined;
@@ -582,7 +579,6 @@ export class AntHost {
 
   #sweep(): void {
     const now = Date.now();
-    this.#siteFiles.sweep();
     void this.#releaseClosedPages();
     if (this.#connected?.closed) {
       this.#closeClient("The network client closed");

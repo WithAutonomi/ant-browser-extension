@@ -28,10 +28,6 @@ export const STREAM_BLOCK_BYTES = MEBIBYTE;
 /** Leading bytes read when a file is opened, used to detect its type. */
 export const SNIFF_BYTES = 4 * KIBIBYTE;
 
-/** Head and tail read ahead for media, so a player's first two requests are cached. */
-export const MEDIA_PRIME_HEAD_BYTES = MEBIBYTE;
-export const MEDIA_PRIME_TAIL_BYTES = 64 * KIBIBYTE;
-
 // A subsequent browser request can join the same in-flight SDK read.
 export const BLOCK_TIMEOUT_MS = 240_000;
 // Allow time for the response to cross both sandbox message ports.

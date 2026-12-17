@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { askHost } from "../src/background/offscreen.js";
 import { serveSiteRelay } from "../src/background/site-relay.js";
 import { startSiteRelay } from "../src/content/site-relay.js";
 import { STREAM_BLOCK_BYTES } from "../src/shared/constants.js";
@@ -13,11 +12,13 @@ import {
   type SiteRelayRequest,
 } from "../src/shared/site-domain.js";
 
-vi.mock("../src/background/offscreen.js", () => ({ askHost: vi.fn() }));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.resetModules();
+});
 
-afterEach(() => vi.unstubAllGlobals());
-
-it("skips sandbox media probes for HEAD and keeps playback enabled for GET and older workers", async () => {
+it.each([false, true])("skips sandbox probes for HEAD and keeps playback for GET and older workers (Firefox %s)", async (firefox) => {
+  vi.stubGlobal("FIREFOX", firefox);
   const origin = siteOrigin({ host: "autonomi-sandbox.com", scheme: "https" }, "a".repeat(64));
   const listeners = new Map<string, (event: unknown) => void>();
   class Client {
@@ -40,14 +41,15 @@ it("skips sandbox media probes for HEAD and keeps playback enabled for GET and o
     runtime: { onConnect: { addListener: (handler: typeof connect) => { connect = handler; } } },
     storage: { local: { get: async () => ({}) } },
   });
-  serveSiteRelay();
+  const host = vi.fn<Parameters<typeof serveSiteRelay>[0]>();
+  serveSiteRelay(host as Parameters<typeof serveSiteRelay>[0]);
   const port = {
     onmessage: undefined as ((event: { data: SiteRelayAnswer }) => void) | undefined,
     postMessage: (request: SiteRelayRequest) => relay(request),
   };
   connect({
     name: SITE_RELAY_PORT,
-    sender: { origin },
+    sender: firefox ? { url: origin + "/page" } : { origin },
     onMessage: { addListener: (handler: typeof relay) => { relay = handler; } },
     postMessage: (data: SiteRelayAnswer) => port.onmessage!({ data }),
   });
@@ -55,7 +57,6 @@ it("skips sandbox media probes for HEAD and keeps playback enabled for GET and o
   const fetch = (method: string) => new Promise<Response>(respondWith => {
     listeners.get("fetch")!({ request: new Request(origin + "/clip.mp4", { method }), respondWith });
   });
-  const host = vi.mocked(askHost);
   const entry = { kind: "entry", entry: "clip.mp4" } as const;
   const info = { networkId: "opened", name: "clip.mp4", size: 1, contentType: "video/mp4" };
   host.mockResolvedValueOnce(entry).mockResolvedValueOnce(info);

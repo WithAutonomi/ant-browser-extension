@@ -3,5 +3,5 @@
   "compilerOptions": {
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["src/shared", "src/pages", "src/offscreen", "src/content", "src/viewer", "src/popup", "src/player", "test"]
+  "include": ["src/shared", "src/pages", "src/firefox", "src/offscreen", "src/content", "src/viewer", "src/popup", "src/player", "test"]
 }

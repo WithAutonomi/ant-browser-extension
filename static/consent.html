@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Network access · Autonomi</title>
+    <link rel="stylesheet" href="ui.css" />
+    <script type="module" src="consent.js"></script>
+  </head>
+  <body>
+    <main class="consent card">
+      <img src="icons/autonomi-logo.svg" alt="Autonomi" width="123" height="20" />
+      <h1>Allow Autonomi to connect?</h1>
+      <p>To open files and websites, Autonomi connects directly to network peers over WebRTC.
+        Peers see your <strong>IP address</strong>, connection times and the <strong>record identifiers</strong>
+        you request. These can reveal which files you browse.</p>
+      <p>If you allow access, Autonomi can connect at startup and load embedded files as you browse.
+        You can switch off both features in the toolbar. Opening a website with scripts also shares your
+        IP address, the site address and the requested path with the sandbox domain.</p>
+      <p>If you decline, Autonomi stays offline and cannot load network content.
+        You can change your choice under <strong>Network access</strong> in the Autonomi toolbar menu.</p>
+      <div class="save-row" id="choices" hidden>
+        <button type="button" id="allow">Allow</button>
+        <button type="button" id="decline">Decline</button>
+      </div>
+      <p id="decision" role="status"></p>
+    </main>
+  </body>
+</html>

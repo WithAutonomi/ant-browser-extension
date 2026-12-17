@@ -1,4 +1,4 @@
-name: Package Chromium extension
+name: Package Chromium and Firefox extensions
 on:
   pull_request:
   workflow_dispatch:
@@ -23,6 +23,7 @@ jobs:
         if: github.ref_type == 'tag'
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - run: npm ci
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run package
@@ -31,46 +32,69 @@ jobs:
           name: chromium-extension
           path: autonomi-*.zip
           if-no-files-found: error
+      - run: npm run package:firefox
+      - run: npx --yes web-ext@10.10.0 lint --source-dir=dist-firefox
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firefox-extension
+          path: autonomi-*-firefox.zip
+          if-no-files-found: error
+      - name: Check bundle sizes and reproduce the packaged files
+        run: |
+          version=$(node -p "require('./package.json').version")
+          unzip -q "autonomi-$version.zip" -d "$RUNNER_TEMP/chrome"
+          unzip -q "autonomi-$version-firefox.zip" -d "$RUNNER_TEMP/firefox"
+          npm run clean
+          npm run build:all
+          npm run size
+          diff -qr "$RUNNER_TEMP/chrome" dist
+          diff -qr "$RUNNER_TEMP/firefox" dist-firefox
+      - name: Archive tracked sources for Mozilla reviewers
+        run: git archive --format=zip -o "autonomi-$(node -p "require('./package.json').version")-source.zip" HEAD
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension-source
+          path: autonomi-*-source.zip
+          if-no-files-found: error
 
-  # Remove this preview once the playback SDK is available on npm.
-  playback-preview:
-    if: github.event_name == 'pull_request'
+  release:
+    needs: package
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    environment: release
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: extension
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: WithAutonomi/ant-browser-sdk
-          ref: 996f0b939751feebd779758491b42d820b6af204 # SDK PR 15, ant-client main 9ea7901
-          path: sdk
+          ref: main
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - name: Verify and pack the playback SDK
-        working-directory: sdk
-        run: |
-          npm ci
-          npm run verify:wasm
-          npm run build
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
-      - name: Test and package the playback preview
-        working-directory: extension
-        run: |
-          npm ci
-          npm install --no-save --ignore-scripts "$RUNNER_TEMP"/withautonomi-ant-browser-sdk-*.tgz
-          npm run typecheck
-          npm test
-          npm run package
-          mv autonomi-*.zip autonomi-playback-preview.zip
-          for file in ant_core_bg.wasm THIRD-PARTY-NOTICES.txt RUST-STD-COPYRIGHT.html; do
-            unzip -p autonomi-playback-preview.zip "wasm/$file" | cmp - "../sdk/dist/wasm/$file"
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: chromium-extension-playback-preview
-          path: extension/autonomi-playback-preview.zip
-          if-no-files-found: error
+          path: packages
+          merge-multiple: true
+      - name: Sign Firefox release candidate for testers
+        if: contains(github.ref_name, '-rc.')
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+        working-directory: packages
+        run: node ../scripts/store/submit.mjs "$GITHUB_REF_NAME" rc
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: packages
+        run: |
+          prefix="autonomi-${GITHUB_REF_NAME#v}"
+          assets=("$prefix.zip" "$prefix-firefox.zip" "$prefix-source.zip")
+          options=()
+          if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then
+            options+=(--prerelease)
+            if [[ -f "$prefix-firefox.xpi" ]]; then assets+=("$prefix-firefox.xpi"); fi
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            "${options[@]}" "${assets[@]}"
