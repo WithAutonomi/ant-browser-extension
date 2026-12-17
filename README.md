@@ -275,6 +275,8 @@ read the file, as with the `.datamap` file itself.
   Viewer retries stay on the original bootstrap. Switching networks
   interrupts an open extension stream so its next block cannot be
   fetched from another network. Reopen the link to use the new network.
+  Sandboxed websites get this protection when both the extension and the
+  site worker support it. Older workers still use the original relay protocol.
 - **Address bar.** Chromium does not let extensions register new URL schemes, so
   `ant://…` typed into the address bar becomes a search. A
   `declarativeNetRequest` rule recognises that search on common engines (Google,

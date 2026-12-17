@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AutonomiClient, type PublicFileReader } from "@withautonomi/ant-browser-sdk";
+import { siteNetworkToken } from "../src/shared/connection.js";
 import { siteReadTimeoutMs } from "../src/shared/site-domain.js";
 import { waitForRead } from "../src/shared/read-timeout.js";
 import { AntHost } from "../src/offscreen/host.js";
@@ -287,6 +288,22 @@ describe("reader eviction", () => {
     host.configure({ bootstrapMultiaddr: "custom-b", stayConnected: false });
     await expect(host.recover(() => host.read(source(0), 1, 1, options))).rejects.toThrow("Network settings changed");
     expect(readMediaBlock).toHaveBeenCalledOnce();
+    expect(connect).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a sandbox block from another site or a previous network", async () => {
+    const read = vi.fn(async () => Uint8Array.of(7));
+    const openFile = vi.fn(async () => ({ name: "file", contentType: "text/plain", size: 2, read, close: vi.fn() }));
+    const connect = vi.spyOn(AutonomiClient, "connect").mockImplementation(async () => Object.assign(client(), { openFile }));
+    const host = new AntHost();
+    const { networkId } = await host.open(source(0), { detectType: false });
+    const siteNetwork = await siteNetworkToken(networkId, source(0).link);
+    const options = { background: false, siteNetwork };
+    await expect(host.read(source(0), 0, 1, options)).resolves.toEqual(Uint8Array.of(7));
+    await expect(host.read(source(1), 0, 1, options)).rejects.toThrow("Network settings changed");
+    host.configure({ bootstrapMultiaddr: "custom", stayConnected: false });
+    await expect(host.read(source(0), 1, 1, options)).rejects.toThrow("Network settings changed");
+    expect(read).toHaveBeenCalledOnce();
     expect(connect).toHaveBeenCalledOnce();
   });
 

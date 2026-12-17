@@ -25,7 +25,7 @@ import {
 } from "../shared/constants.js";
 import { previewKind, resolveContentType, sniffContentType } from "../shared/content-type.js";
 import { inlineManifestBytes, parseSiteBody, rawDataMapBytes, sourceKey, type AntSource } from "../shared/link.js";
-import { checkBootstrap, isTransientConnectionError } from "../shared/connection.js";
+import { checkBootstrap, isTransientConnectionError, siteNetworkToken } from "../shared/connection.js";
 import { askBackground } from "../shared/messaging.js";
 import { waitForRead } from "../shared/read-timeout.js";
 import type { ConnectionState, FileInfo, HostConfig, HostStatus, LinkDescription } from "../shared/protocol.js";
@@ -237,11 +237,14 @@ export class AntHost {
     source: AntSource,
     start: number,
     length: number,
-    { background, media = false, signal, page, networkId }: {
-      background: boolean; media?: boolean; signal?: AbortSignal; page?: string; networkId?: string;
+    { background, media = false, signal, page, networkId, siteNetwork }: {
+      background: boolean; media?: boolean; signal?: AbortSignal; page?: string; networkId?: string; siteNetwork?: string;
     },
   ): Promise<Uint8Array> {
-    if (networkId !== undefined && networkId !== this.#networkId) {
+    const current = this.#networkId;
+    if ((networkId !== undefined && networkId !== current) ||
+        (siteNetwork !== undefined && siteNetwork !== await siteNetworkToken(current, source.link)) ||
+        current !== this.#networkId) {
       throw new Error("Network settings changed. Reopen this link to resume.");
     }
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length < 0 || length > MAX_READ_BYTES) {

@@ -59,6 +59,7 @@ async function handle(request: HostRequest, signal?: AbortSignal): Promise<unkno
       return host.read(request.source, request.start, request.length, {
         background: request.background ?? false,
         ...(request.networkId !== undefined ? { networkId: request.networkId } : {}),
+        ...(request.siteNetwork !== undefined ? { siteNetwork: request.siteNetwork } : {}),
         media: request.media ?? false,
         ...(request.page ? { page: request.page } : {}),
         ...(signal ? { signal } : {}),

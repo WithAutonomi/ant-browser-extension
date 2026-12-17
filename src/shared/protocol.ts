@@ -125,6 +125,8 @@ export type HostRequest =
       readonly type: "read";
       /** Bind subsequent blocks to the network that opened this response. */
       readonly networkId?: string;
+      /** Sandboxed sites use a site-specific value instead of the host ID. */
+      readonly siteNetwork?: string;
       readonly source: AntSource;
       readonly start: number;
       readonly length: number;

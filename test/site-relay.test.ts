@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { askHost } from "../src/background/offscreen.js";
 import { serveSiteRelay } from "../src/background/site-relay.js";
 import { startSiteRelay } from "../src/content/site-relay.js";
+import { STREAM_BLOCK_BYTES } from "../src/shared/constants.js";
 import { DEFAULT_SETTINGS } from "../src/shared/settings.js";
 import {
   siteOrigin,
@@ -67,6 +68,20 @@ it("skips sandbox media probes for HEAD and keeps playback enabled for GET and o
   const get = await fetch("GET");
   expect(new Uint8Array(await get.arrayBuffer())).toEqual(Uint8Array.of(7));
   expect(host).toHaveBeenNthCalledWith(4, expect.objectContaining({ type: "open", playback: true }));
+  // Every block of one sandbox response must carry the same site-scoped
+  // binding. A worker deployed before this extension may omit it.
+  host.mockResolvedValueOnce(entry).mockResolvedValueOnce({ ...info, size: STREAM_BLOCK_BYTES + 1 })
+    .mockResolvedValueOnce(new Uint8Array(STREAM_BLOCK_BYTES)).mockResolvedValueOnce(Uint8Array.of(9));
+  const large = await fetch("GET");
+  expect((await large.arrayBuffer()).byteLength).toBe(STREAM_BLOCK_BYTES + 1);
+  const blocks = host.mock.calls.slice(-2).map(([request]) => request);
+  const token = blocks[0]?.type === "read" ? blocks[0].siteNetwork : undefined;
+  expect(token).toMatch(/^[a-f0-9]{64}$/u);
+  expect(token).not.toEqual(info.networkId);
+  expect(blocks).toMatchObject([
+    { type: "read", start: 0, siteNetwork: token },
+    { type: "read", start: STREAM_BLOCK_BYTES, siteNetwork: token },
+  ]);
   host.mockResolvedValueOnce(entry).mockResolvedValueOnce(info);
   await new Promise<void>(resolve => {
     port.onmessage = () => resolve();

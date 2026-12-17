@@ -1,3 +1,4 @@
+import { siteNetworkToken } from "../shared/connection.js";
 import { ANT_LINK_PREFIX } from "../shared/constants.js";
 import { serializeError } from "../shared/messaging.js";
 import { activeSiteDomain, loadSettings, siteDomainOf, type Settings } from "../shared/settings.js";
@@ -113,7 +114,8 @@ async function open(address: string, path: string, scriptsOn: boolean, playback:
       return { kind: "redirect", path: resolution.path };
     case "entry": {
       const info = await askHost({ type: "open", source: { link, entry: resolution.entry }, playback });
-      return { kind: "file", entry: resolution.entry, size: info.size, contentType: info.contentType };
+      const siteNetwork = await siteNetworkToken(info.networkId, link);
+      return { kind: "file", entry: resolution.entry, siteNetwork, size: info.size, contentType: info.contentType };
     }
   }
 }
@@ -123,6 +125,13 @@ async function read(address: string, request: Extract<SiteRelayRequest, { type: 
   if (typeof entry !== "string" || !Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length <= 0 || length > SITE_READ_BYTES) {
     throw new Error("Not a valid read");
   }
-  const reading = askHost({ type: "read", source: { link: ANT_LINK_PREFIX + address, entry }, start, length });
+  const { siteNetwork } = request;
+  if (siteNetwork !== undefined && (typeof siteNetwork !== "string" || !/^[a-f0-9]{64}$/u.test(siteNetwork))) {
+    throw new Error("Invalid network identifier");
+  }
+  const reading = askHost({
+    type: "read", source: { link: ANT_LINK_PREFIX + address, entry }, start, length,
+    ...(siteNetwork !== undefined ? { siteNetwork } : {}),
+  });
   return waitForRead(reading, siteReadTimeoutMs(request.timeoutMs));
 }

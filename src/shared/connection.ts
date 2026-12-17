@@ -10,3 +10,11 @@ export function checkBootstrap(expected: string | undefined, current: string): v
     throw new Error("Network settings changed. Reopen this link to use the current network.");
   }
 }
+
+/** A sandbox may see this value. Scope it to the site's address so two
+ * sites cannot use the host's network ID to recognise the same browser. */
+export async function siteNetworkToken(networkId: string, link: string): Promise<string> {
+  const data = new TextEncoder().encode(`${networkId}/${link}`);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  return Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
+}

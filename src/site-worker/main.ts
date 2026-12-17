@@ -111,7 +111,9 @@ async function respond(request: Request): Promise<Response> {
   }
 }
 
-async function fileResponse(request: Request, file: Extract<SiteOpened, { kind: "file" }>): Promise<Response> {
+type SiteFile = Extract<SiteOpened, { kind: "file" }>;
+
+async function fileResponse(request: Request, file: SiteFile): Promise<Response> {
   const range = parseRange(request.headers.get("range"), file.size);
   if (!range) {
     return new Response(null, { status: 416, headers: { "Accept-Ranges": "bytes", "Content-Range": `bytes */${file.size}`, "Cache-Control": "no-store" } });
@@ -133,21 +135,22 @@ async function fileResponse(request: Request, file: Extract<SiteOpened, { kind: 
   // navigating is the one carrying this request, and the browser discards it
   // as soon as the response starts; the new page can carry requests only once
   // it has bytes to parse. Most pages fit in this block whole.
-  const first = await readBlock(file.entry, range.start, range.end);
-  return new Response(rangeStream(file.entry, first, range.start + first.byteLength, range.end), { status, headers });
+  const first = await readBlock(file, range.start, range.end);
+  return new Response(rangeStream(file, first, range.start + first.byteLength, range.end), { status, headers });
 }
 
-async function readBlock(entry: string, offset: number, end: number): Promise<Uint8Array> {
+async function readBlock(file: SiteFile, offset: number, end: number): Promise<Uint8Array> {
   const length = Math.min(SITE_READ_BYTES, end - offset + 1);
   const bytes = (await ask({
-    type: "read", entry, start: offset, length, timeoutMs: SITE_QUESTION_TIMEOUT_MS,
+    type: "read", entry: file.entry, start: offset, length, timeoutMs: SITE_QUESTION_TIMEOUT_MS,
+    ...(file.siteNetwork !== undefined ? { siteNetwork: file.siteNetwork } : {}),
   })) as Uint8Array;
   if (bytes.byteLength !== length) throw new Error(`Read ${bytes.byteLength} bytes at ${offset}, expected ${length}`);
   return bytes;
 }
 
 /** `first`, already read, then the blocks from `next` to `end`. */
-function rangeStream(entry: string, first: Uint8Array, next: number, end: number): ReadableStream<Uint8Array> {
+function rangeStream(file: SiteFile, first: Uint8Array, next: number, end: number): ReadableStream<Uint8Array> {
   let offset = next;
   let cancelled = false;
   return new ReadableStream<Uint8Array>(
@@ -157,7 +160,7 @@ function rangeStream(entry: string, first: Uint8Array, next: number, end: number
         if (offset > end) controller.close();
       },
       async pull(controller) {
-        const bytes = await readBlock(entry, offset, end);
+        const bytes = await readBlock(file, offset, end);
         if (cancelled) return;
         controller.enqueue(bytes);
         offset += bytes.byteLength;

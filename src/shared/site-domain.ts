@@ -153,6 +153,8 @@ export type SiteRelayRequest =
   | {
       readonly id: number;
       readonly type: "read";
+      /** Echo the binding returned on open. Absent with an older worker or extension. */
+      readonly siteNetwork?: string;
       readonly entry: string;
       readonly start: number;
       readonly length: number;
@@ -167,7 +169,7 @@ export function siteReadTimeoutMs(timeoutMs?: number): number {
 
 /** What a path of a site is. */
 export type SiteOpened =
-  | { readonly kind: "file"; readonly entry: string; readonly size: number; readonly contentType: string }
+  | { readonly kind: "file"; readonly entry: string; readonly siteNetwork?: string; readonly size: number; readonly contentType: string }
   /** Another path of the same site, such as a folder named without its slash. */
   | { readonly kind: "redirect"; readonly path: string }
   | { readonly kind: "missing" }
