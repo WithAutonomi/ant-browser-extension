@@ -17,7 +17,7 @@ type PlaybackReader = Omit<PublicFileReader, "primePlayback" | "readMediaBlock">
 /** Own queue promotion and browser deadlines. Readers supporting primePlayback
  * also join and cancel active requests inside the SDK. */
 export class FileReads {
-  readonly #pending = new Map<string, { wait: () => Promise<Uint8Array>; promote: () => void }>();
+  readonly #pending = new Map<string, { wait: () => Promise<Uint8Array>; promote: () => void; queued: boolean }>();
   readonly #lifetime = new AbortController();
   readonly #reader: PlaybackReader;
 
@@ -72,14 +72,16 @@ export class FileReads {
   #request(start: number, length: number, media: boolean, scheduler?: ReadScheduler): Promise<Uint8Array> {
     // An exact download cannot join a pull that might return fewer bytes.
     const key = `${media ? "media:" : ""}${start}+${length}`;
+    const managed = !!this.#reader.primePlayback;
     const existing = this.#pending.get(key);
-    if (existing) {
+    // A second download must join before scheduler admission, even after
+    // dispatch. Only a foreground caller can join an active SDK read directly.
+    if (existing && (scheduler || !managed || existing.queued)) {
       // A player joining a queued download should not wait for a bulk slot.
       if (!scheduler) existing.promote();
       return existing.wait();
     }
 
-    const managed = !!this.#reader.primePlayback;
     const queued = new AbortController();
     const signal = AbortSignal.any([this.#lifetime.signal, queued.signal]);
     const forget = () => {
@@ -87,8 +89,7 @@ export class FileReads {
     };
     const run = async () => {
       signal.throwIfAborted();
-      // The SDK joins active calls. Only keep work awaiting admission here.
-      if (managed && scheduler) forget();
+      if (scheduler) entry.queued = false;
       if (media && this.#reader.readMediaBlock) {
         return managed
           ? this.#reader.readMediaBlock(start, length, { signal })
@@ -109,7 +110,7 @@ export class FileReads {
         throw error;
       })
       .finally(() => { waiting = undefined; });
-    const entry = { wait, promote: () => scheduler?.promote(run) };
+    const entry = { wait, promote: () => scheduler?.promote(run), queued: !!scheduler };
     if (scheduler || !managed) this.#pending.set(key, entry);
     return wait();
   }

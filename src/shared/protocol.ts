@@ -126,6 +126,8 @@ export type HostRequest =
       readonly background?: boolean;
       /** Accept a positive prefix ending at a media chunk boundary. */
       readonly media?: boolean;
+      /** Rebind the player if this pull needs a replacement reader. */
+      readonly page?: string;
       /** Unique to one HTTP pull, even when two players read identical bytes. */
       readonly readId?: string;
     }

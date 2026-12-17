@@ -95,7 +95,9 @@ async function respond(request: Request): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text(405, "Method not allowed");
   const path = decodePath(new URL(request.url).pathname);
   if (path === undefined) return text(400, "Not a path of this site");
-  const opened = (await ask({ type: "open", version: SITE_RELAY_VERSION, path })) as SiteOpened;
+  const opened = (await ask({
+    type: "open", version: SITE_RELAY_VERSION, path, playback: request.method !== "HEAD",
+  })) as SiteOpened;
   switch (opened.kind) {
     case "missing":
       return text(404, "This site has no such page");

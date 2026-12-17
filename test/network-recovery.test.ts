@@ -260,7 +260,7 @@ describe("reader eviction", () => {
   // Inline DataMaps let these tests open the stub readers without loading WASM.
   const source = (id: number) => ({ link: "ant://" + id.toString(16).padStart(66, "0") });
 
-  it("skips a cancelled media pull when a legacy reader finishes opening", async () => {
+  it("releases a cancelled media pull before a shared legacy reader finishes opening", async () => {
     const read = vi.fn(async () => Uint8Array.of(7));
     const file = { name: "video.mp4", contentType: "video/mp4", size: 42, read, close: vi.fn() };
     let finish!: (value: typeof file) => void;
@@ -269,14 +269,91 @@ describe("reader eviction", () => {
     const host = new AntHost();
     const controller = new AbortController();
     const pull = host.read(source(0), 0, 1, { background: false, media: true, signal: controller.signal });
+    const other = host.read(source(0), 1, 1, { background: false, media: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(openFile).toHaveBeenCalledOnce();
     controller.abort("seek");
-    finish(file);
     await expect(pull).rejects.toBe("seek");
+    await vi.advanceTimersByTimeAsync(READER_LINGER_MS);
     expect(read).not.toHaveBeenCalled();
-    await expect(host.read(source(0), 0, 1, { background: false })).resolves.toEqual(Uint8Array.of(7));
+    finish(file);
+    await expect(other).resolves.toEqual(Uint8Array.of(7));
     expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledWith(1, 1);
+    expect(file.close).not.toHaveBeenCalled();
+  });
+
+  it("cancels a stalled open after its last player leaves", async () => {
+    let opening!: AbortSignal;
+    const openFile = vi.fn((_target, { signal }) => {
+      opening = signal;
+      return new Promise(() => {});
+    });
+    vi.spyOn(AutonomiClient, "connect").mockResolvedValue(Object.assign(client(), { openFile }));
+    const host = new AntHost();
+    const controller = new AbortController();
+    const pull = host.read(source(0), 0, 1, { background: false, media: true, signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await expect(pull).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(READER_LINGER_MS);
+    expect(opening.aborted).toBe(true);
+    expect(host.status().openFiles).toBe(0);
+    expect(vi.getTimerCount()).toBe(1); // The host's periodic sweep.
+  });
+
+  it("bounds shared opens and closes late readers without disturbing a retry", async () => {
+    const stale = { name: "stale.mp4", contentType: "video/mp4", size: 42, close: vi.fn() };
+    const current = { ...stale, close: vi.fn(), read: vi.fn(async () => Uint8Array.of(7)) };
+    let finish!: (value: typeof stale) => void;
+    let opening!: AbortSignal;
+    const openFile = vi.fn().mockImplementationOnce((_target, { signal }) => {
+      opening = signal;
+      return new Promise(resolve => { finish = resolve; });
+    }).mockResolvedValue(current);
+    vi.spyOn(AutonomiClient, "connect").mockResolvedValue(Object.assign(client(), { openFile }));
+    const host = new AntHost();
+    const failed = expect(host.open(source(0), { detectType: true })).rejects.toThrow("Timed out");
+    await vi.advanceTimersByTimeAsync(READ_LIMIT_MS);
+    await failed;
+    expect(opening.aborted).toBe(true);
+    expect(host.status().openFiles).toBe(0);
+    await host.open(source(0), { detectType: true, playback: false });
+    expect(current.read).not.toHaveBeenCalled();
+    finish(stale);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stale.close).toHaveBeenCalledOnce();
+    expect(current.close).not.toHaveBeenCalled();
+    await expect(host.read(source(0), 0, 1, { background: false })).resolves.toEqual(Uint8Array.of(7));
+    expect(openFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("holds the replacement reader through a pause and releases it after the player closes", async () => {
+    const sendMessage = vi.fn().mockResolvedValueOnce({ ok: true, value: ["playing"] })
+      .mockResolvedValue({ ok: true, value: [] });
+    vi.stubGlobal("chrome", { runtime: { getURL: (path: string) => path, sendMessage } });
+    const first = {
+      name: "video.mp4", contentType: "video/mp4", size: 42, primePlayback: vi.fn(), close: vi.fn(),
+      readMediaBlock: vi.fn().mockRejectedValue(failure("CLIENT_CLOSED")),
+    };
+    const replacement = { ...first, close: vi.fn(), readMediaBlock: vi.fn().mockResolvedValue(Uint8Array.of(1)) };
+    const openFile = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(replacement);
+    vi.spyOn(AutonomiClient, "connect").mockImplementation(async () => Object.assign(client(), { openFile }));
+    const host = new AntHost();
+    await host.open(source(0), { detectType: true, page: "playing" });
+    const pull = () => host.recover(() => host.read(source(0), 0, 1, {
+      background: false, media: true, page: "playing", signal: new AbortController().signal,
+    }));
+    await expect(pull()).resolves.toEqual(Uint8Array.of(1));
+    expect(first.close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(READER_SWEEP_INTERVAL_MS);
+    expect(sendMessage).toHaveBeenCalledWith({ target: "background", request: { type: "open-pages", clients: ["playing"] } });
+    expect(replacement.close).not.toHaveBeenCalled();
+    await pull();
+    expect(openFile).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(READER_SWEEP_INTERVAL_MS + READER_LINGER_MS);
+    expect(replacement.close).toHaveBeenCalledOnce();
+    expect(host.status().openFiles).toBe(0);
   });
 
   it("keeps a second player that opened during the previous page check", async () => {
@@ -345,6 +422,29 @@ describe("reader eviction", () => {
 });
 
 describe("playback SDK lifecycle", () => {
+  it("joins an active download before re-entering a saturated scheduler", async () => {
+    const scheduler = new ReadScheduler(1, 100);
+    let finish!: (bytes: Uint8Array) => void;
+    const read = vi.fn(() => new Promise<Uint8Array>(resolve => { finish = resolve; }));
+    const ranges = new FileReads({ size: 20, primePlayback: vi.fn(), read } as unknown as PublicFileReader);
+    const first = ranges.read(0, 1, scheduler);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledOnce();
+    const retry = ranges.read(0, 1, scheduler);
+    expect(scheduler.waiting).toBe(0);
+    expect(scheduler.active).toBe(1);
+    finish(Uint8Array.of(5));
+    expect(await Promise.all([first, retry])).toEqual([Uint8Array.of(5), Uint8Array.of(5)]);
+    expect(read).toHaveBeenCalledOnce();
+    expect(scheduler.active).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    const fresh = ranges.read(0, 1, scheduler);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    finish(Uint8Array.of(5));
+    await fresh;
+  });
+
   it("uses the SDK metadata helper and withdraws active reads on timeout", async () => {
     const signals: AbortSignal[] = [];
     const reader = {

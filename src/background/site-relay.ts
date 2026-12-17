@@ -84,7 +84,7 @@ async function answer(origin: string | undefined, request: SiteRelayRequest): Pr
   if (address === undefined) throw new Error("This page is not a website on the extension's site domain");
   if (request.type === "open") {
     if (request.version !== SITE_RELAY_VERSION) throw new Error("The site domain's worker and this extension are different versions");
-    return open(address, request.path, settings.siteScripts);
+    return open(address, request.path, settings.siteScripts, request.playback !== false);
   }
   if (request.type === "read") {
     // Off means off for a page that was already open, too: no more of the site goes to the sandbox.
@@ -94,7 +94,7 @@ async function answer(origin: string | undefined, request: SiteRelayRequest): Pr
   throw new Error("Unknown request");
 }
 
-async function open(address: string, path: string, scriptsOn: boolean): Promise<SiteOpened> {
+async function open(address: string, path: string, scriptsOn: boolean, playback: boolean): Promise<SiteOpened> {
   if (typeof path !== "string") throw new Error("A path is text");
   const link = ANT_LINK_PREFIX + address;
   if (!scriptsOn) return { kind: "leave", url: chrome.runtime.getURL(sitePath(address, path)) };
@@ -112,7 +112,7 @@ async function open(address: string, path: string, scriptsOn: boolean): Promise<
     case "redirect":
       return { kind: "redirect", path: resolution.path };
     case "entry": {
-      const info = await askHost({ type: "open", source: { link, entry: resolution.entry } });
+      const info = await askHost({ type: "open", source: { link, entry: resolution.entry }, playback });
       return { kind: "file", entry: resolution.entry, size: info.size, contentType: info.contentType };
     }
   }

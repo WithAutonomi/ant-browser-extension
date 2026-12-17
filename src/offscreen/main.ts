@@ -1,6 +1,8 @@
 import { serveRequests } from "../shared/messaging.js";
 import type { HostRequest } from "../shared/protocol.js";
+import { waitForRead } from "../shared/read-timeout.js";
 import { AntHost } from "./host.js";
+import { READ_LIMIT_MS } from "./reads.js";
 
 // Only the offscreen document the background creates is the host. A copy
 // framed by a page would compete with it for every request.
@@ -22,7 +24,13 @@ serveRequests<HostRequest>("offscreen", async (request) => {
   const pull = new AbortController();
   pulls.set(id, pull);
   try {
-    return await host.recover(() => handle(request, pull.signal));
+    // Bound the entire pull, including opening, reconnecting and SDKs
+    // that cannot withdraw an already dispatched range.
+    const reading = host.recover(() => handle(request, pull.signal));
+    return await waitForRead(reading, READ_LIMIT_MS, pull.signal);
+  } catch (error) {
+    pull.abort(error);
+    throw error;
   } finally {
     pulls.delete(id);
   }
@@ -51,6 +59,7 @@ async function handle(request: HostRequest, signal?: AbortSignal): Promise<unkno
       return host.read(request.source, request.start, request.length, {
         background: request.background ?? false,
         media: request.media ?? false,
+        ...(request.page ? { page: request.page } : {}),
         ...(signal ? { signal } : {}),
       });
   }

@@ -27,9 +27,10 @@ import { previewKind, resolveContentType, sniffContentType } from "../shared/con
 import { inlineManifestBytes, parseSiteBody, rawDataMapBytes, sourceKey, type AntSource } from "../shared/link.js";
 import { isTransientConnectionError } from "../shared/connection.js";
 import { askBackground } from "../shared/messaging.js";
+import { waitForRead } from "../shared/read-timeout.js";
 import type { ConnectionState, FileInfo, HostConfig, HostStatus, LinkDescription } from "../shared/protocol.js";
 import { fileNameOf, resolveFilesPath, resolvePagePath, resolveSitePath, siteIndexOf, type SiteResolution } from "../shared/site.js";
-import { FileReads } from "./reads.js";
+import { FileReads, READ_LIMIT_MS } from "./reads.js";
 import { SiteFiles } from "./site-files.js";
 import { ReadScheduler } from "./scheduler.js";
 
@@ -58,6 +59,7 @@ interface OpenFile {
 
 interface ReaderSlot {
   readonly opening: Promise<OpenFile>;
+  readonly openController: AbortController;
   /** Preloading delays ordinary cleanup, but yields to a real request under pressure. */
   prime: "none" | "pending" | "done";
   lastUsed: number;
@@ -227,26 +229,34 @@ export class AntHost {
     source: AntSource,
     start: number,
     length: number,
-    { background, media = false, signal }: { background: boolean; media?: boolean; signal?: AbortSignal },
+    { background, media = false, signal, page }: { background: boolean; media?: boolean; signal?: AbortSignal; page?: string },
   ): Promise<Uint8Array> {
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length < 0 || length > MAX_READ_BYTES) {
       throw new RangeError(`Invalid read range ${start}+${length}`);
     }
     signal?.throwIfAborted();
-    return this.#holding(source, (file) => {
+    return this.#holding(source, (file, slot) => {
       // Opening can outlive an HTTP pull. In particular, an older SDK
       // cannot withdraw a new read once it has been dispatched.
       signal?.throwIfAborted();
-      if (media && !background) return file.reads.readMediaBlock(start, length, signal);
+      if (media && !background) {
+        // A reconnect can replace the reader between HTTP headers and a pull.
+        if (page) slot.pages.add(page);
+        return file.reads.readMediaBlock(start, length, signal);
+      }
       const load = () => file.reads.read(start, length, background ? this.#scheduler : undefined);
       return file.siteFiles
         ? file.siteFiles.read(sourceKey(source), file.info.size, start, length, load)
         : load();
-    });
+    }, signal);
   }
 
   /** Reserve the slot before eviction and keep it through opening and use. */
-  async #holding<T>(source: AntSource, work: (file: OpenFile, slot: ReaderSlot) => Promise<T>): Promise<T> {
+  async #holding<T>(
+    source: AntSource,
+    work: (file: OpenFile, slot: ReaderSlot) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     this.#lastActivity = Date.now();
     const key = sourceKey(source);
     const slot = this.#readers.get(key) ?? this.#newSlot(key, source);
@@ -254,7 +264,9 @@ export class AntHost {
     clearTimeout(slot.closeTimer);
     this.#evictOverflow();
     try {
-      return await work(await slot.opening, slot);
+      // One cancelled player may leave while another still needs this open.
+      const file = await (signal ? waitForRead(slot.opening, READ_LIMIT_MS, signal) : slot.opening);
+      return await work(file, slot);
     } finally {
       slot.activeReads -= 1;
       this.#touch(key, slot);
@@ -321,25 +333,32 @@ export class AntHost {
   }
 
   #newSlot(key: string, source: AntSource): ReaderSlot {
+    const openController = new AbortController();
+    const signal = AbortSignal.any([this.#lifetime.signal, openController.signal]);
+    const opening = this.#openFile(source, signal);
     const slot: ReaderSlot = {
-      opening: this.#openFile(source),
+      openController,
+      opening: waitForRead(opening, READ_LIMIT_MS, signal),
       prime: "none",
       lastUsed: Date.now(),
       activeReads: 0,
       pages: new Set(),
     };
     this.#readers.set(key, slot);
-    slot.opening.catch(() => {
+    slot.opening.catch((error: unknown) => {
+      openController.abort(error);
+      // If the SDK finishes opening after cancellation, release its reader.
+      void opening.then((file) => file.reads.close(error), () => undefined);
       if (this.#readers.get(key) === slot) this.#readers.delete(key);
     });
     return slot;
   }
 
-  async #openFile(source: AntSource): Promise<OpenFile> {
-    const { signal } = this.#lifetime;
+  async #openFile(source: AntSource, signal: AbortSignal): Promise<OpenFile> {
     const { target, name: givenName, siteEntry } = await this.#target(source);
     signal.throwIfAborted();
     const client = await this.#client();
+    signal.throwIfAborted();
     const reader = await client.openFile(target, { signal });
     const name = givenName ?? reader.name;
     const info: FileInfo = { name, size: reader.size, contentType: resolveContentType(reader.contentType, name, NO_BYTES) };
@@ -594,6 +613,7 @@ async function decodeStoredManifest(bytes: Uint8Array, wasm: string): Promise<Ma
 
 function closeSlot(slot: ReaderSlot, reason?: unknown): void {
   clearTimeout(slot.closeTimer);
+  slot.openController.abort(reason);
   slot.opening.then((file) => file.reads.close(reason), () => undefined);
 }
 

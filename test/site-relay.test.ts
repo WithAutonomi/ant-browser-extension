@@ -1,9 +1,79 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { askHost } from "../src/background/offscreen.js";
+import { serveSiteRelay } from "../src/background/site-relay.js";
 import { startSiteRelay } from "../src/content/site-relay.js";
 import { DEFAULT_SETTINGS } from "../src/shared/settings.js";
-import { siteOrigin, type SiteRelayAnswer } from "../src/shared/site-domain.js";
+import {
+  siteOrigin,
+  SITE_PORT_MESSAGE,
+  SITE_RELAY_PORT,
+  SITE_RELAY_VERSION,
+  type SiteRelayAnswer,
+  type SiteRelayRequest,
+} from "../src/shared/site-domain.js";
+
+vi.mock("../src/background/offscreen.js", () => ({ askHost: vi.fn() }));
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("skips sandbox media probes for HEAD and keeps playback enabled for GET and older workers", async () => {
+  const origin = siteOrigin({ host: "autonomi-sandbox.com", scheme: "https" }, "a".repeat(64));
+  const listeners = new Map<string, (event: unknown) => void>();
+  class Client {
+    id = "sandbox";
+    postMessage = vi.fn();
+  }
+  const page = new Client();
+  vi.stubGlobal("Client", Client);
+  vi.stubGlobal("self", {
+    location: { origin },
+    clients: { matchAll: async () => [page], get: async () => page },
+    addEventListener: (type: string, handler: (event: unknown) => void) => listeners.set(type, handler),
+  });
+  await vi.importActual("../src/site-worker/main.js");
+
+  // Wire the worker's page port straight to the background relay.
+  let connect!: (port: unknown) => void;
+  let relay!: (request: SiteRelayRequest) => void;
+  vi.stubGlobal("chrome", {
+    runtime: { onConnect: { addListener: (handler: typeof connect) => { connect = handler; } } },
+    storage: { local: { get: async () => ({}) } },
+  });
+  serveSiteRelay();
+  const port = {
+    onmessage: undefined as ((event: { data: SiteRelayAnswer }) => void) | undefined,
+    postMessage: (request: SiteRelayRequest) => relay(request),
+  };
+  connect({
+    name: SITE_RELAY_PORT,
+    sender: { origin },
+    onMessage: { addListener: (handler: typeof relay) => { relay = handler; } },
+    postMessage: (data: SiteRelayAnswer) => port.onmessage!({ data }),
+  });
+  listeners.get("message")!({ source: page, data: { type: SITE_PORT_MESSAGE }, ports: [port] });
+  const fetch = (method: string) => new Promise<Response>(respondWith => {
+    listeners.get("fetch")!({ request: new Request(origin + "/clip.mp4", { method }), respondWith });
+  });
+  const host = vi.mocked(askHost);
+  const entry = { kind: "entry", entry: "clip.mp4" } as const;
+  const info = { name: "clip.mp4", size: 1, contentType: "video/mp4" };
+  host.mockResolvedValueOnce(entry).mockResolvedValueOnce(info);
+  const head = await fetch("HEAD");
+  expect(head.status).toBe(200);
+  expect(head.body).toBeNull();
+  expect(host).toHaveBeenCalledTimes(2);
+  expect(host).toHaveBeenLastCalledWith(expect.objectContaining({ type: "open", playback: false }));
+  host.mockResolvedValueOnce(entry).mockResolvedValueOnce(info).mockResolvedValueOnce(Uint8Array.of(7));
+  const get = await fetch("GET");
+  expect(new Uint8Array(await get.arrayBuffer())).toEqual(Uint8Array.of(7));
+  expect(host).toHaveBeenNthCalledWith(4, expect.objectContaining({ type: "open", playback: true }));
+  host.mockResolvedValueOnce(entry).mockResolvedValueOnce(info);
+  await new Promise<void>(resolve => {
+    port.onmessage = () => resolve();
+    relay({ type: "open", id: 100, version: SITE_RELAY_VERSION, path: "clip.mp4" });
+  });
+  expect(host).toHaveBeenLastCalledWith(expect.objectContaining({ type: "open", playback: true }));
+});
 
 function mockPort() {
   let disconnect!: () => void;

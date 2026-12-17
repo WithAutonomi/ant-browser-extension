@@ -141,7 +141,14 @@ export const SITE_RELAY_VERSION = 1;
 /** What a site's service worker asks the extension. The site is the one whose page carries the request. */
 export type SiteRelayRequest =
   /** Resolve a path (decoded, without a leading slash; empty for the root) and open its file. */
-  | { readonly id: number; readonly type: "open"; readonly version: number; readonly path: string }
+  | {
+      readonly id: number;
+      readonly type: "open";
+      readonly version: number;
+      readonly path: string;
+      /** HEAD skips media probes. Older workers omit this flag. */
+      readonly playback?: boolean;
+    }
   /** Read bytes of an entry `open` named. */
   | {
       readonly id: number;

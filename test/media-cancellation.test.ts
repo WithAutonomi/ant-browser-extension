@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { PublicFileReader } from "@withautonomi/ant-browser-sdk";
 import { askHost } from "../src/background/offscreen.js";
-import { FileReads } from "../src/offscreen/reads.js";
+import { FileReads, READ_LIMIT_MS } from "../src/offscreen/reads.js";
+import { sendRequest } from "../src/shared/messaging.js";
 import type { HostRequest } from "../src/shared/protocol.js";
 
 const { hostRead } = vi.hoisted(() => ({ hostRead: vi.fn() }));
@@ -12,9 +13,18 @@ vi.mock("../src/offscreen/host.js", () => ({
   },
 }));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.resetModules();
+  hostRead.mockReset();
+});
 
-it("withdraws only the abandoned player through the offscreen message channel", async () => {
+const read = {
+  type: "read", source: { link: "ant://" + "a".repeat(64) }, start: 0, length: 1, media: true, page: "player",
+} as const;
+
+async function installHost() {
   let receive!: (message: unknown, sender: unknown, reply: (value: unknown) => void) => void;
   const messages: HostRequest[] = [];
   const page = {};
@@ -30,6 +40,11 @@ it("withdraws only the abandoned player through the offscreen message channel", 
     }),
   } });
   await import("../src/offscreen/main.js");
+  return messages;
+}
+
+it("withdraws only the abandoned player through the offscreen message channel", async () => {
+  const messages = await installHost();
   const calls: { signal: AbortSignal; finish: () => void }[] = [];
   const reader = new FileReads({
     primePlayback: async () => {},
@@ -41,12 +56,12 @@ it("withdraws only the abandoned player through the offscreen message channel", 
       }),
   } as unknown as PublicFileReader);
   hostRead.mockImplementation((_source, start, length, { signal }) => reader.readMediaBlock(start, length, signal));
-  const read = { type: "read", source: { link: "ant://" + "a".repeat(64) }, start: 0, length: 1, media: true } as const;
   const a = new AbortController();
   const b = new AbortController();
   const first = askHost(read, a.signal);
   const second = askHost(read, b.signal);
   await vi.waitFor(() => expect(calls).toHaveLength(2));
+  expect(hostRead.mock.calls[0]![3].page).toBe("player");
   a.abort();
   await expect(first).rejects.toThrow(/abort/i);
   expect(calls[0]!.signal.aborted).toBe(true);
@@ -58,4 +73,20 @@ it("withdraws only the abandoned player through the offscreen message channel", 
   await expect(askHost(read, a.signal)).rejects.toThrow(/abort/i);
   expect(messages).toHaveLength(3);
   reader.close();
+});
+
+it.each(["cancel", "timeout"])("releases the media ID on %s even if the SDK call stays pending", async (reason) => {
+  vi.useFakeTimers();
+  await installHost();
+  hostRead.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(Uint8Array.of(7));
+  const request = { ...read, readId: "stalled" };
+  const pull = sendRequest("offscreen", request);
+  const signal = hostRead.mock.calls[0]![3].signal as AbortSignal;
+  const failed = expect(pull).rejects.toThrow(reason === "cancel" ? /abort/i : /timed out/i);
+  if (reason === "cancel") await sendRequest("offscreen", { type: "cancel-media", readId: request.readId });
+  else await vi.advanceTimersByTimeAsync(READ_LIMIT_MS);
+  await failed;
+  expect(signal.aborted).toBe(true);
+  await expect(sendRequest("offscreen", request)).resolves.toEqual(Uint8Array.of(7));
+  expect(vi.getTimerCount()).toBe(0);
 });

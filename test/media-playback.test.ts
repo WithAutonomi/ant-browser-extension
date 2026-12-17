@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicFileReader } from "@withautonomi/ant-browser-sdk";
 import { askHost } from "../src/background/offscreen.js";
-import { rangeStream } from "../src/background/stream.js";
+import { handleStreamFetch, rangeStream } from "../src/background/stream.js";
 import { FileReads } from "../src/offscreen/reads.js";
 
-vi.hoisted(() => vi.stubGlobal("self", { location: { origin: "chrome-extension://test" } }));
+vi.hoisted(() => vi.stubGlobal("self", { location: { origin: "https://extension.test" } }));
 vi.mock("../src/background/offscreen.js", () => ({ askHost: vi.fn() }));
 
 const source = { link: "ant://" + "a".repeat(64) };
@@ -12,6 +12,21 @@ const read = vi.mocked(askHost);
 beforeEach(() => read.mockReset());
 
 describe("media response ranges", () => {
+  it("passes the player to every HTTP pull so reconnects can rebind the page", async () => {
+    read.mockResolvedValueOnce({ name: "video.mp4", contentType: "video/mp4", size: 3 })
+      .mockResolvedValueOnce(Uint8Array.of(1)).mockResolvedValueOnce(Uint8Array.of(2));
+    const request = new Request("https://extension.test/ant/" + "a".repeat(64), { headers: { Range: "bytes=1-2" } });
+    const response = await handleStreamFetch(request, "playing");
+    expect(response?.status).toBe(206);
+    expect(response?.headers.get("Content-Range")).toBe("bytes 1-2/3");
+    expect(new Uint8Array(await response!.arrayBuffer())).toEqual(Uint8Array.of(1, 2));
+    expect(read.mock.calls.map(([request]) => request)).toMatchObject([
+      { type: "open", page: "playing", playback: true },
+      { type: "read", page: "playing", media: true, start: 1 },
+      { type: "read", page: "playing", media: true, start: 2 },
+    ]);
+  });
+
   it("continues at the actual chunk end and stops at the inclusive HTTP bound", async () => {
     const start = 2 ** 32 + 11;
     read.mockResolvedValueOnce(Uint8Array.of(11, 12)).mockResolvedValueOnce(Uint8Array.of(13, 14, 15));

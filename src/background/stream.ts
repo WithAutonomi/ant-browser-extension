@@ -251,7 +251,10 @@ async function serve(request: Request, source: AntSource, download: boolean, pag
   // A download is a bulk transfer; it waits behind page resources and players.
   const kind = previewKind(info.contentType);
   const media = playback && (kind === "audio" || kind === "video");
-  return new Response(rangeStream(source, range.start, range.end, { background: download, media, signal: request.signal }), { status, headers });
+  const body = rangeStream(source, range.start, range.end, {
+    background: download, media, signal: request.signal, ...(media && page ? { page } : {}),
+  });
+  return new Response(body, { status, headers });
 }
 
 /**
@@ -321,7 +324,7 @@ export function rangeStream(
   source: AntSource,
   start: number,
   end: number,
-  { background, media, signal }: { background: boolean; media: boolean; signal?: AbortSignal },
+  { background, media, signal, page }: { background: boolean; media: boolean; signal?: AbortSignal; page?: string },
 ): ReadableStream<Uint8Array> {
   let offset = start;
   const stream = new AbortController();
@@ -335,7 +338,7 @@ export function rangeStream(
         }
         const length = Math.min(STREAM_BLOCK_BYTES, end - offset + 1);
         const bytes = await waitForRead(
-          askHost({ type: "read", source, start: offset, length, background, media }, active),
+          askHost({ type: "read", source, start: offset, length, background, media, ...(page ? { page } : {}) }, active),
           BLOCK_TIMEOUT_MS,
           active,
         ).catch((error: unknown) => {
