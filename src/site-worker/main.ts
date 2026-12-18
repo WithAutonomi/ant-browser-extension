@@ -53,8 +53,13 @@ interface PagePort {
   readonly port: MessagePort;
 }
 
-let waiting: Promise<PagePort | undefined> | undefined;
-let handOver: ((connection: PagePort) => void) | undefined;
+interface PortWait {
+  readonly result: Promise<PagePort | undefined>;
+  readonly asked: Set<string>;
+  readonly handOver: (connection: PagePort) => void;
+}
+
+let waiting: PortWait | undefined;
 let nextId = 0;
 
 class NotConnected extends Error {}
@@ -75,7 +80,7 @@ self.addEventListener("message", (event) => {
       done(message.data);
     }
   };
-  handOver?.({ page: page.id, port });
+  waiting?.handOver({ page: page.id, port });
   page.postMessage({ type: SITE_PORT_READY_MESSAGE });
 });
 
@@ -97,7 +102,7 @@ async function respond(request: Request): Promise<Response> {
   if (path === undefined) return text(400, "Not a path of this site");
   const opened = (await ask({
     type: "open", version: SITE_RELAY_VERSION, path, playback: request.method !== "HEAD",
-  })) as SiteOpened;
+  }, request.mode !== "navigate")) as SiteOpened;
   switch (opened.kind) {
     case "missing":
       return text(404, "This site has no such page");
@@ -178,8 +183,8 @@ function rangeStream(file: SiteFile, first: Uint8Array, next: number, end: numbe
 type Question = SiteRelayRequest extends infer Request ? (Request extends unknown ? Omit<Request, "id"> : never) : never;
 
 /** Ask the extension through a page of this site. */
-async function ask(question: Question, attempts = ATTEMPTS): Promise<SiteOpened | Uint8Array> {
-  const found = await getPort();
+async function ask(question: Question, waitForPage = true, attempts = ATTEMPTS): Promise<SiteOpened | Uint8Array> {
+  const found = await getPort(waitForPage);
   if (!found) throw new NotConnected();
   try {
     return await send(found.page, found.port, question);
@@ -187,7 +192,7 @@ async function ask(question: Question, attempts = ATTEMPTS): Promise<SiteOpened 
     if (!(error instanceof Disconnected)) throw error;
     if (ports.get(found.page) === found.port) ports.delete(found.page);
     if (attempts <= 1) throw new NotConnected();
-    return ask(question, attempts - 1);
+    return ask(question, waitForPage, attempts - 1);
   }
 }
 
@@ -226,28 +231,40 @@ function send(page: string, port: MessagePort, question: Question): Promise<Site
 }
 
 /** A port of an open page of this site. After this worker restarted it has none, and asks the pages. */
-async function getPort(): Promise<PagePort | undefined> {
+async function getPort(waitForPage: boolean): Promise<PagePort | undefined> {
+  // A port arriving during matchAll can be newer than its snapshot.
+  const previous = new Map(ports);
   const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const open = new Set(pages.map((page) => page.id));
-  for (const page of ports.keys()) if (!open.has(page)) ports.delete(page);
-  for (const [page, port] of ports) return { page, port };
-  if (pages.length === 0) return undefined;
-  // One port loss can strand many reads. Ask each page only once and
-  // share its first answer. Release the waiter even if no page replies.
-  if (!waiting) {
-    waiting = new Promise<PagePort | undefined>((resolve) => {
-      const timer = setTimeout(() => resolve(undefined), PORT_WAIT_MS);
-      handOver = (connection) => {
-        clearTimeout(timer);
-        resolve(connection);
-      };
-    }).finally(() => {
-      waiting = undefined;
-      handOver = undefined;
-    });
-    for (const page of pages) page.postMessage({ type: SITE_PORT_NEEDED_MESSAGE });
+  for (const [page, port] of previous) {
+    if (!open.has(page) && ports.get(page) === port) ports.delete(page);
   }
-  return waiting;
+  for (const [page, port] of ports) return { page, port };
+
+  // Navigation needs the bootstrap document to create the first page. Its
+  // stylesheets and other resources can arrive before that page is listed.
+  if (pages.length === 0 && !waitForPage) return undefined;
+  const request = (waiting ??= waitForPort());
+  for (const page of pages) {
+    if (request.asked.has(page.id)) continue;
+    request.asked.add(page.id);
+    page.postMessage({ type: SITE_PORT_NEEDED_MESSAGE });
+  }
+  return request.result;
+}
+
+function waitForPort(): PortWait {
+  let handOver!: PortWait["handOver"];
+  const result = new Promise<PagePort | undefined>((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), PORT_WAIT_MS);
+    handOver = (connection) => {
+      clearTimeout(timer);
+      resolve(connection);
+    };
+  }).finally(() => {
+    waiting = undefined;
+  });
+  return { result, handOver, asked: new Set() };
 }
 
 function decodePath(pathname: string): string | undefined {

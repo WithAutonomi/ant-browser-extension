@@ -490,6 +490,7 @@ npm run test:firefox -- --live # Also check a mainnet embed, download and previe
 npm run test:firefox -- --sandbox # Test the published static site and script sandbox
 npm run e2e        # Run Chromium UI checks, simulate an upgrade, then test against mainnet
 npm run e2e:sandbox # Check the published example site on autonomi-sandbox.com
+npm run e2e:sandbox -- --local-worker # Same live files with the locally built sandbox worker
 node scripts/sdk-ranges.mjs # Compare concurrent and sequential reads without the extension
 npm run package    # Build autonomi-<version>.zip (requires zip and unzip)
 npm run package:firefox # Build autonomi-<version>-firefox.zip
